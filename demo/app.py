@@ -23,7 +23,11 @@ RESULTS_DIR = Path(__file__).resolve().parent.parent / "results"
 def load_checkpoint(path: Path | str | None = None) -> list[dict]:
     """Load checkpoint JSONL into a list of records."""
     if path is None:
-        for name in ["live_checkpoint.jsonl", "live_checkpoint_dryrun.jsonl"]:
+        for name in [
+            "live_checkpoint.jsonl",
+            "mock_live_checkpoint.jsonl",
+            "live_checkpoint_dryrun.jsonl",
+        ]:
             p = RESULTS_DIR / name
             if p.exists():
                 path = p

@@ -47,9 +47,13 @@ class LGBMRouter:
     """LightGBM classifier with shallow trees (5 features, 970 rows)."""
 
     def __init__(self, class_weight: dict[int, int] | None = None) -> None:
+        self._class_weight = class_weight or CLASS_WEIGHT
+
+    def fit(self, X: pd.DataFrame, y: np.ndarray) -> Self:
         from lightgbm import LGBMClassifier
 
-        cw = class_weight or CLASS_WEIGHT
+        present = set(np.unique(y))
+        cw = {k: v for k, v in self._class_weight.items() if k in present}
         self._model = LGBMClassifier(
             class_weight=cw,
             n_estimators=100,
@@ -58,8 +62,6 @@ class LGBMRouter:
             random_state=42,
             verbose=-1,
         )
-
-    def fit(self, X: pd.DataFrame, y: np.ndarray) -> Self:
         self._model.fit(X, y)
         return self
 

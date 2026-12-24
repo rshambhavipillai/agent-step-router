@@ -11,7 +11,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from src.eval.data import TIER_ID_TO_NAME
+from src.eval.data import TIER_ID_TO_NAME, trajectory_key
 from src.router.cost import per_step_saving, round_trip_switch_cost
 from src.router.features import extract_features
 
@@ -66,9 +66,14 @@ class SwitchingAwarePolicy:
     ) -> np.ndarray:
         """Filter base_predictions, suppressing switches that don't pay off."""
         result = base_predictions.copy()
+        traj_keys = trajectory_key(df).values
         current_tier_id = int(result[0])
 
         for i in range(1, len(result)):
+            if traj_keys[i] != traj_keys[i - 1]:
+                current_tier_id = int(base_predictions[i])
+                continue
+
             proposed = int(base_predictions[i])
             if proposed == current_tier_id:
                 continue

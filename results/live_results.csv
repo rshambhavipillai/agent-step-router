@@ -1,5 +1,0 @@
-policy,tasks,total_steps,prompt_tokens,completion_tokens,estimated_cost_usd,savings_vs_largest_%
-always_largest,30,114,615031,14592,0.6723155,0.0
-router,30,114,615031,14592,0.367032947,45.40763272600438
-shuffled,30,114,615031,14592,0.372474709,44.59822672539901
-switching_aware,30,114,615031,14592,0.367032947,45.40763272600438

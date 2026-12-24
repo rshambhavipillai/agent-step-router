@@ -17,49 +17,54 @@ the expected saving.
 
 ![Cost vs Quality](results/main_chart.png)
 
+## Key finding
+
+The workload-only baseline passes more trajectories (93.1%) than the LightGBM router (88.1%). This is because workload is the dominant routing signal in TwinRouterBench — 168 of 170 high-tier steps are swebench. The router's advantage is cost: it saves 68% vs always-high while the workload-only baseline saves less.
+
 ## Results
 
 All numbers come from `scripts/run_static.py` writing to `results/`.
-Evaluated on a held-out 20% split (grouped by trajectory, stratified by workload).
-95% bootstrap confidence intervals resampled by trajectory.
+5-fold trajectory-grouped CV (stratified by workload).
+Mean ± std across folds.
+Savings are % of always-high cost.
 
 ### All workloads
 
-| Policy | StepPass | TrajPass | Exact | Cost(aw) | Sav%(aw) |
-|--------|----------|----------|-------|----------|----------|
-| always_high | 100.0 [100.0-100.0] | 100.0 [100.0-100.0] | 19.6 [10.5-27.2] | $4.83 | 0.0% |
-| always_low | 66.3 [54.5-78.8] | 79.8 [73.9-85.7] | 66.3 [54.5-78.8] | $0.23 | 157.6% |
-| best_single_tier | 100.0 [100.0-100.0] | 100.0 [100.0-100.0] | 19.6 [10.5-27.2] | $4.83 | 0.0% |
-| random | 80.8 [73.0-89.4] | 86.5 [81.5-91.4] | 23.1 [18.0-28.4] | $2.71 | 72.5% |
-| workload_only | 95.3 [91.6-98.1] | 90.4 [86.2-95.2] | 76.1 [68.6-84.2] | $2.07 | 94.5% |
-| oracle | 100.0 [100.0-100.0] | 100.0 [100.0-100.0] | 100.0 [100.0-100.0] | $1.91 | 100.0% |
-| logistic | 96.5 [93.2-98.8] | 92.3 [88.4-96.8] | 69.0 [61.1-77.9] | $2.78 | 70.4% |
-| logistic_shuffled | 81.6 [73.9-89.3] | 84.6 [79.4-90.3] | 43.1 [37.6-49.5] | $3.71 | 38.3% |
-| logistic_switch_h3 | 96.5 [93.2-98.8] | 92.3 [88.4-96.8] | 69.0 [61.1-77.9] | $2.78 | 70.4% |
-| logistic_switch_h5 | 96.5 [93.2-98.8] | 92.3 [88.4-96.8] | 69.0 [61.1-77.9] | $2.78 | 70.4% |
-| lgbm | 88.2 [82.9-93.5] | 82.7 [77.6-88.6] | 74.5 [67.6-82.9] | $1.82 | 102.9% |
-| lgbm_shuffled | 75.3 [65.6-85.4] | 83.7 [78.1-89.6] | 49.8 [42.6-57.7] | $2.58 | 77.1% |
-| lgbm_switch_h3 | 90.2 [84.7-95.0] | 84.6 [79.4-90.1] | 69.8 [61.9-78.9] | $2.07 | 94.4% |
-| lgbm_switch_h5 | 88.2 [82.9-93.5] | 82.7 [77.6-88.6] | 72.9 [65.9-81.5] | $1.82 | 103.1% |
+| Policy | StepPass | TrajPass | Exact | Cost(aw) | Savings |
+|--------|----------|----------|-------|----------|---------|
+| always_high | 100.0 | 100.0 | 17.5±2.7 | $4.28 | 0.0% |
+| always_low | 71.1±3.9 | 85.4±3.6 | 71.1±3.9 | $0.17 | 96.0% |
+| best_single_tier | 100.0 | 100.0 | 17.5±2.7 | $4.28 | 0.0% |
+| random | 84.0±2.6 | 91.0±2.0 | 25.0±2.3 | $1.92 | 55.2% |
+| workload_only | 96.0±1.1 | 93.1±2.4 | 78.8±3.5 | $1.47 | 65.7% |
+| oracle | 100.0 | 100.0 | 100.0 | $1.19 | 72.2% |
+| logistic | 96.7±1.1 | 94.0±2.3 | 72.4±2.7 | $1.97 | 54.2% |
+| logistic_shuffled | 83.2±2.4 | 87.5±3.0 | 48.9±3.2 | $2.45 | 42.9% |
+| logistic_switch_h3 | 96.7±1.1 | 94.0±2.3 | 72.4±2.7 | $1.97 | 54.2% |
+| logistic_switch_h5 | 96.7±1.1 | 94.0±2.3 | 72.4±2.7 | $1.97 | 54.2% |
+| lgbm | 91.4±2.8 | 88.1±3.4 | 76.9±2.2 | $1.36 | 68.3% |
+| lgbm_shuffled | 79.7±4.4 | 86.7±2.8 | 55.4±5.2 | $1.70 | 60.4% |
+| lgbm_switch_h3 | 93.3±2.2 | 89.2±4.2 | 78.1±3.6 | $1.41 | 67.2% |
+| lgbm_switch_h5 | 91.6±2.5 | 88.1±3.4 | 77.1±2.2 | $1.35 | 68.5% |
 
 ### SWE-bench only
 
-| Policy | StepPass | TrajPass | Exact | Cost(aw) | Sav%(aw) |
-|--------|----------|----------|-------|----------|----------|
-| always_high | 100.0 [100.0-100.0] | 100.0 [100.0-100.0] | 49.3 [36.8-62.2] | $1.41 | 0.0% |
-| always_low | 24.6 [17.5-31.7] | 0.0 [0.0-0.0] | 24.6 [17.5-31.7] | $0.08 | 555.9% |
-| best_single_tier | 100.0 [100.0-100.0] | 100.0 [100.0-100.0] | 49.3 [36.8-62.2] | $1.41 | 0.0% |
-| random | 55.1 [49.2-61.1] | 0.0 [0.0-0.0] | 24.6 [18.8-30.5] | $1.03 | 156.9% |
-| workload_only | 100.0 [100.0-100.0] | 100.0 [100.0-100.0] | 49.3 [36.8-62.2] | $1.41 | 0.0% |
-| oracle | 100.0 [100.0-100.0] | 100.0 [100.0-100.0] | 100.0 [100.0-100.0] | $1.17 | 100.0% |
-| logistic | 100.0 [100.0-100.0] | 100.0 [100.0-100.0] | 49.3 [36.8-62.2] | $1.41 | 0.0% |
-| logistic_shuffled | 100.0 [100.0-100.0] | 100.0 [100.0-100.0] | 49.3 [36.8-62.2] | $1.41 | 0.0% |
-| logistic_switch_h3 | 100.0 [100.0-100.0] | 100.0 [100.0-100.0] | 49.3 [36.8-62.2] | $1.41 | 0.0% |
-| logistic_switch_h5 | 100.0 [100.0-100.0] | 100.0 [100.0-100.0] | 49.3 [36.8-62.2] | $1.41 | 0.0% |
-| lgbm | 87.0 [77.0-95.4] | 37.5 [16.7-60.0] | 49.3 [34.2-65.8] | $1.15 | 109.5% |
-| lgbm_shuffled | 76.8 [68.8-85.1] | 12.5 [0.0-25.0] | 40.6 [30.4-50.0] | $1.43 | -6.3% |
-| lgbm_switch_h3 | 92.8 [86.5-97.4] | 50.0 [20.0-80.0] | 52.2 [35.1-70.0] | $1.27 | 57.6% |
-| lgbm_switch_h5 | 88.4 [77.8-97.2] | 50.0 [20.0-80.0] | 49.3 [34.2-65.8] | $1.19 | 92.9% |
+| Policy | StepPass | TrajPass | Exact | Cost(aw) | Savings |
+|--------|----------|----------|-------|----------|---------|
+| always_high | 100.0 | 100.0 | 49.7±3.6 | $1.37 | 0.0% |
+| always_low | 28.3±3.4 | 0.0 | 28.3±3.4 | $0.07 | 94.8% |
+| best_single_tier | 100.0 | 100.0 | 49.7±3.6 | $1.37 | 0.0% |
+| random | 55.3±7.0 | 2.9±6.4 | 24.8±6.2 | $0.90 | 34.6% |
+| workload_only | 100.0 | 100.0 | 49.7±3.6 | $1.37 | 0.0% |
+| oracle | 100.0 | 100.0 | 100.0 | $1.06 | 23.2% |
+| logistic | 99.7±0.6 | 97.5±5.6 | 49.9±3.8 | $1.36 | 0.4% |
+| logistic_shuffled | 99.7±0.6 | 97.5±5.6 | 49.9±3.8 | $1.37 | 0.3% |
+| logistic_switch_h3 | 99.7±0.6 | 97.5±5.6 | 49.9±3.8 | $1.36 | 0.4% |
+| logistic_switch_h5 | 99.7±0.6 | 97.5±5.6 | 49.9±3.8 | $1.36 | 0.4% |
+| lgbm | 89.7±5.8 | 38.0±13.7 | 53.1±3.9 | $1.19 | 13.2% |
+| lgbm_shuffled | 84.0±4.4 | 21.2±16.2 | 43.7±1.4 | $1.36 | 0.7% |
+| lgbm_switch_h3 | 92.4±4.7 | 54.1±16.9 | 52.9±5.7 | $1.22 | 10.6% |
+| lgbm_switch_h5 | 90.0±6.0 | 40.8±12.7 | 53.4±3.8 | $1.17 | 14.3% |
 
 ### Switching cost
 
@@ -75,23 +80,10 @@ At small context lengths (< 3k tokens, the dataset median), switching pays
 off after just 1–2 steps. At larger contexts (> 50k tokens), the break-even
 horizon exceeds the longest actual run, so switching never saves money.
 
-### Live evaluation (trajectory replay)
-
-Three Qwen2.5-Instruct-AWQ models (3B, 7B, 14B) replay 30 trajectories.
-At each step the policy picks a tier, the model generates a response,
-and we record real token counts. Generated by `scripts/run_live.py`.
-
-| Policy | Tasks | Steps | Prompt Tokens | Compl Tokens | Est. Cost | Savings vs Largest |
-|--------|-------|-------|---------------|--------------|-----------|-------------------|
-| always_largest | 30 | 114 | 615,031 | 14,592 | $0.6723 | — |
-| router | 30 | 114 | 615,031 | 14,592 | $0.3670 | 45.4% |
-| shuffled | 30 | 114 | 615,031 | 14,592 | $0.3725 | 44.6% |
-| switching_aware | 30 | 114 | 615,031 | 14,592 | $0.3670 | 45.4% |
-
 ## Quick start
 
 ```bash
-pip install -e . && pip install -e ./TwinRouterBench
+pip install -e . && pip install -e ../TwinRouterBench
 python scripts/run_static.py          # static evaluation
 python scripts/generate_chart.py      # main chart
 python scripts/run_live.py --dry-run   # live pipeline (mock tokens)
@@ -116,11 +108,11 @@ python scripts/run_live.py             # real model inference on T4
 ## Limitations
 
 - 970 labelled steps from TwinRouterBench; swebench dominates the high tier.
-- Static token counts are approximated (chars // 4); output tokens are a fixed 500.
-- Mid and mid_high tiers share the same 7B model (3 physical models for 4 tiers).
-- The router trades some trajectory pass rate for cost savings — it
-  under-provisions 12% of steps vs 0% for always-high.
-- Evaluated on one dataset; production routing needs domain-specific calibration.
+- Static token counts approximated (chars // 4); output is a fixed 500.
+- Mid and mid_high tiers share the same 7B model (3 models for 4 tiers).
+- The router trades trajectory pass rate for cost savings — workload-only
+  passes more trajectories but costs more.
+- Evaluated on one dataset; production routing needs domain calibration.
 
 ## References
 

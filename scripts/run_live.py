@@ -163,8 +163,8 @@ def main() -> None:
     )
     parser.add_argument(
         "--checkpoint",
-        default="results/live_checkpoint.jsonl",
-        help="Path to checkpoint file",
+        default=None,
+        help="Path to checkpoint file (default depends on --dry-run)",
     )
     parser.add_argument(
         "--tasks",
@@ -195,6 +195,12 @@ def main() -> None:
     print("\nBuilding tier sequences for all policies...")
     tier_sequences = build_tier_sequences(task_keys, df, router, switching)
 
+    if args.checkpoint is None:
+        args.checkpoint = (
+            "results/mock_live_checkpoint.jsonl" if args.dry_run
+            else "results/live_checkpoint.jsonl"
+        )
+
     if args.dry_run:
         pool: ModelPool = MockModelPool()
         print("\n[DRY RUN — using MockModelPool]")
@@ -217,10 +223,15 @@ def main() -> None:
         print("  No results (all tasks may have been skipped).")
         return
 
-    summary.to_csv(results_dir / "live_results.csv", index=False)
-    summary.to_json(results_dir / "live_results.json", orient="records", indent=2)
+    prefix = "mock_" if args.dry_run else ""
+    csv_path = results_dir / f"{prefix}live_results.csv"
+    json_path = results_dir / f"{prefix}live_results.json"
+    summary.to_csv(csv_path, index=False)
+    summary.to_json(json_path, orient="records", indent=2)
+    if args.dry_run:
+        print("[MOCK — results from MockModelPool, not real inference]")
     print(summary.to_string(index=False))
-    print(f"\nResults saved to {results_dir / 'live_results.csv'}")
+    print(f"\nResults saved to {csv_path}")
 
 
 if __name__ == "__main__":

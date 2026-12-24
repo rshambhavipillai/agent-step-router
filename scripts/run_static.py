@@ -14,10 +14,13 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.eval.baselines import BASELINES
-from src.eval.bootstrap import bootstrap_metric
-from src.eval.data import TIER_ID_TO_NAME, load_question_bank, trajectory_grouped_split
+from src.eval.data import (
+    TIER_ID_TO_NAME,
+    load_question_bank,
+    trajectory_grouped_kfold,
+    trajectory_key,
+)
 from src.eval.metrics import (
-    cost_savings_percent,
     exact_match_rate,
     step_pass_rate,
     trajectory_pass_rate,
@@ -49,11 +52,17 @@ def _total_cost_cache_aware(df: pd.DataFrame, pred_tier_ids: np.ndarray) -> floa
     total = 0.0
     prev_tier: str | None = None
     prev_prompt_tokens = 0
+    traj_keys = trajectory_key(df).values
 
     for i, tier_id in enumerate(pred_tier_ids):
         tier = TIER_ID_TO_NAME[int(tier_id)]
         msgs = df.iloc[i]["messages"]
         prompt_tokens = len(str(msgs)) // 4
+
+        at_boundary = i == 0 or traj_keys[i] != traj_keys[i - 1]
+        if at_boundary:
+            prev_tier = None
+            prev_prompt_tokens = 0
 
         if prev_tier is None or tier != prev_tier:
             total += step_cost_cache_aware(
@@ -76,17 +85,15 @@ def _total_cost_cache_aware(df: pd.DataFrame, pred_tier_ids: np.ndarray) -> floa
 
 
 # ---------------------------------------------------------------------------
-# Evaluate a single policy
+# Evaluate a single policy on one fold
 # ---------------------------------------------------------------------------
 
 def _evaluate_policy(
     name: str,
     df: pd.DataFrame,
     preds: np.ndarray,
-    baseline_cost_ignored: float,
-    baseline_cost_aware: float,
-    oracle_cost_ignored: float,
-    oracle_cost_aware: float,
+    high_cost_ignored: float,
+    high_cost_aware: float,
 ) -> dict:
     gold = df["target_tier_id"].values
     df_eval = df.copy()
@@ -94,6 +101,15 @@ def _evaluate_policy(
 
     cost_ig = _total_cost_cache_ignored(df, preds)
     cost_aw = _total_cost_cache_aware(df, preds)
+
+    if high_cost_ignored > 0:
+        sav_ig = 100.0 * (high_cost_ignored - cost_ig) / high_cost_ignored
+    else:
+        sav_ig = 0.0
+    if high_cost_aware > 0:
+        sav_aw = 100.0 * (high_cost_aware - cost_aw) / high_cost_aware
+    else:
+        sav_aw = 0.0
 
     return {
         "policy": name,
@@ -103,111 +119,96 @@ def _evaluate_policy(
         "under_provision": under_provision_rate(preds, gold),
         "cost_ignored_usd": cost_ig,
         "cost_aware_usd": cost_aw,
-        "savings_ignored_%": cost_savings_percent(
-            baseline_cost_ignored, cost_ig, oracle_cost_ignored
-        ),
-        "savings_aware_%": cost_savings_percent(
-            baseline_cost_aware, cost_aw, oracle_cost_aware
-        ),
+        "savings_ignored_%": sav_ig,
+        "savings_aware_%": sav_aw,
     }
 
 
 # ---------------------------------------------------------------------------
-# Bootstrap CI helpers
+# Single fold evaluation
 # ---------------------------------------------------------------------------
 
-def _add_bootstrap_cis(
-    df_test: pd.DataFrame,
-    preds: np.ndarray,
-    n_boot: int = 2000,
-) -> dict[str, str]:
-    """Return formatted CI strings for step_pass and traj_pass."""
-    df_b = df_test.copy()
-    df_b["pred_tier_id"] = preds
-
-    def _spr(d: pd.DataFrame) -> float:
-        return step_pass_rate(d["pred_tier_id"].values, d["target_tier_id"].values)
-
-    _, spr_lo, spr_hi = bootstrap_metric(df_b, _spr, n_boot=n_boot)
-    _, tpr_lo, tpr_hi = bootstrap_metric(df_b, trajectory_pass_rate, n_boot=n_boot)
-
-    def _emr(d: pd.DataFrame) -> float:
-        return exact_match_rate(d["pred_tier_id"].values, d["target_tier_id"].values)
-
-    _, emr_lo, emr_hi = bootstrap_metric(df_b, _emr, n_boot=n_boot)
-
-    return {
-        "spr_ci": f"[{spr_lo * 100:.1f}-{spr_hi * 100:.1f}]",
-        "tpr_ci": f"[{tpr_lo * 100:.1f}-{tpr_hi * 100:.1f}]",
-        "emr_ci": f"[{emr_lo * 100:.1f}-{emr_hi * 100:.1f}]",
-    }
-
-
-# ---------------------------------------------------------------------------
-# Main evaluation
-# ---------------------------------------------------------------------------
-
-def run(
-    subset: pd.DataFrame | None = None,
-    label: str = "all",
-    n_boot: int = 2000,
+def _run_one_fold(
+    train: pd.DataFrame,
+    test: pd.DataFrame,
 ) -> pd.DataFrame:
-    """Evaluate all baselines + routers on the given subset."""
-    df = subset if subset is not None else load_question_bank()
-    train, test = trajectory_grouped_split(df)
-
-    oracle_preds = test["target_tier_id"].values
+    """Evaluate all baselines + routers on one (train, test) fold."""
     high_preds = np.full(len(test), 3, dtype=int)
-
-    baseline_cost_ignored = _total_cost_cache_ignored(test, high_preds)
-    baseline_cost_aware = _total_cost_cache_aware(test, high_preds)
-    oracle_cost_ignored = _total_cost_cache_ignored(test, oracle_preds)
-    oracle_cost_aware = _total_cost_cache_aware(test, oracle_preds)
-
-    cost_args = (baseline_cost_ignored, baseline_cost_aware, oracle_cost_ignored, oracle_cost_aware)
+    high_cost_ignored = _total_cost_cache_ignored(test, high_preds)
+    high_cost_aware = _total_cost_cache_aware(test, high_preds)
 
     results = []
 
-    # --- Baselines ---
     for name, fn in BASELINES.items():
         if name in ("best_single_tier", "workload_only"):
             preds = fn(test, train_df=train)
         else:
             preds = fn(test)
-        row = _evaluate_policy(name, test, preds, *cost_args)
-        cis = _add_bootstrap_cis(test, preds, n_boot=n_boot)
-        row.update(cis)
+        row = _evaluate_policy(name, test, preds, high_cost_ignored, high_cost_aware)
         results.append(row)
 
-    # --- Routers ---
     for model_name, model_cls in [("logistic", LogisticRouter), ("lgbm", LGBMRouter)]:
         policy = RouterPolicy(model_cls())
         policy.fit(train)
         preds = policy.predict(test)
 
-        row = _evaluate_policy(model_name, test, preds, *cost_args)
-        cis = _add_bootstrap_cis(test, preds, n_boot=n_boot)
-        row.update(cis)
+        row = _evaluate_policy(model_name, test, preds, high_cost_ignored, high_cost_aware)
         results.append(row)
 
-        # Shuffled control
         shuf_preds = shuffled_control(preds)
-        shuf_row = _evaluate_policy(f"{model_name}_shuffled", test, shuf_preds, *cost_args)
-        shuf_cis = _add_bootstrap_cis(test, shuf_preds, n_boot=n_boot)
-        shuf_row.update(shuf_cis)
+        shuf_row = _evaluate_policy(
+            f"{model_name}_shuffled", test, shuf_preds, high_cost_ignored, high_cost_aware
+        )
         results.append(shuf_row)
 
-        # Switching-aware variants
         for h in (3, 5):
             sw_policy = SwitchingAwarePolicy(h=h)
             sw_preds = sw_policy.apply(preds, test)
             sw_name = f"{model_name}_switch_h{h}"
-            sw_row = _evaluate_policy(sw_name, test, sw_preds, *cost_args)
-            sw_cis = _add_bootstrap_cis(test, sw_preds, n_boot=n_boot)
-            sw_row.update(sw_cis)
+            sw_row = _evaluate_policy(
+                sw_name, test, sw_preds, high_cost_ignored, high_cost_aware
+            )
             results.append(sw_row)
 
     return pd.DataFrame(results)
+
+
+# ---------------------------------------------------------------------------
+# K-fold aggregation
+# ---------------------------------------------------------------------------
+
+METRIC_COLS = [
+    "step_pass_rate", "traj_pass_rate", "exact_match", "under_provision",
+    "cost_ignored_usd", "cost_aware_usd", "savings_ignored_%", "savings_aware_%",
+]
+
+
+def run(
+    subset: pd.DataFrame | None = None,
+    label: str = "all",
+    n_splits: int = 5,
+) -> pd.DataFrame:
+    """Evaluate with trajectory-grouped k-fold CV, return mean ± std."""
+    df = subset if subset is not None else load_question_bank()
+
+    fold_tables = []
+    for fold_i, (train, test) in enumerate(trajectory_grouped_kfold(df, n_splits=n_splits)):
+        print(f"  Fold {fold_i + 1}/{n_splits}: train={len(train)}, test={len(test)}")
+        fold_tables.append(_run_one_fold(train, test))
+
+    all_folds = pd.concat(fold_tables, ignore_index=True)
+    grouped = all_folds.groupby("policy")
+
+    rows = []
+    for policy_name in fold_tables[0]["policy"]:
+        g = grouped.get_group(policy_name)
+        row: dict = {"policy": policy_name}
+        for col in METRIC_COLS:
+            row[col] = g[col].mean()
+            row[f"{col}_std"] = g[col].std()
+        rows.append(row)
+
+    return pd.DataFrame(rows)
 
 
 def main() -> None:
@@ -222,26 +223,25 @@ def main() -> None:
     results_dir.mkdir(exist_ok=True)
 
     print("=" * 80)
-    print("ALL WORKLOADS")
+    print("ALL WORKLOADS (5-fold CV)")
     print("=" * 80)
     table_all = run(df, "all")
     _print_table(table_all)
 
     print("\n" + "=" * 80)
-    print("SWEBENCH ONLY")
+    print("SWEBENCH ONLY (5-fold CV)")
     print("=" * 80)
     swe = df[df["benchmark"] == "swebench"].copy()
     table_swe = run(swe, "swebench")
     _print_table(table_swe)
 
     print("\n" + "=" * 80)
-    print("NON-SWEBENCH")
+    print("NON-SWEBENCH (5-fold CV)")
     print("=" * 80)
     nonswe = df[df["benchmark"] != "swebench"].copy()
     table_nonswe = run(nonswe, "non_swebench")
     _print_table(table_nonswe)
 
-    # Save combined results
     combined = pd.concat([
         table_all.assign(subset="all"),
         table_swe.assign(subset="swebench"),
@@ -251,13 +251,11 @@ def main() -> None:
     combined.to_json(results_dir / "router_table.json", orient="records", indent=2)
     print(f"\nResults saved to {results_dir / 'router_table.csv'}")
 
-    # Also keep the baseline-only file for backwards compatibility
     baseline_names = set(BASELINES.keys())
     baseline_rows = combined[combined["policy"].isin(baseline_names)]
     baseline_rows.to_csv(results_dir / "baseline_table.csv", index=False)
     baseline_rows.to_json(results_dir / "baseline_table.json", orient="records", indent=2)
 
-    # Generate README
     _write_readme(table_all, table_swe, results_dir)
     print(f"README.md updated from {results_dir / 'router_table.csv'}")
 
@@ -269,7 +267,6 @@ def _print_table(df: pd.DataFrame) -> None:
         "{traj_pass_rate:>8.1%}  "
         "{exact_match:>8.1%}  "
         "{under_provision:>8.1%}  "
-        "{cost_ignored_usd:>10.4f}  "
         "{cost_aware_usd:>10.4f}  "
         "{savings_aware_%:>8.1f}"
     )
@@ -279,16 +276,15 @@ def _print_table(df: pd.DataFrame) -> None:
         f"{'TrajPass':>8s}  "
         f"{'Exact':>8s}  "
         f"{'UnderPr':>8s}  "
-        f"{'Cost(ign)':>10s}  "
         f"{'Cost(aw)':>10s}  "
-        f"{'Sav%(aw)':>8s}"
+        f"{'Sav%':>8s}"
     )
     print(header)
     print("-" * len(header))
     for _, row in df.iterrows():
         vals = row.to_dict()
         for k in ("savings_ignored_%", "savings_aware_%"):
-            if pd.isna(vals[k]):
+            if pd.isna(vals.get(k, 0)):
                 vals[k] = 0.0
         print(fmt.format(**vals))
 
@@ -315,15 +311,40 @@ def _write_readme(table_all: pd.DataFrame, table_swe: pd.DataFrame, results_dir:
         "",
         "![Cost vs Quality](results/main_chart.png)",
         "",
-        "## Results",
-        "",
-        "All numbers come from `scripts/run_static.py` writing to `results/`.",
-        "Evaluated on a held-out 20% split (grouped by trajectory, stratified by workload).",
-        "95% bootstrap confidence intervals resampled by trajectory.",
-        "",
-        "### All workloads",
+        "## Key finding",
         "",
     ]
+
+    wo = table_all[table_all["policy"] == "workload_only"]
+    lgbm = table_all[table_all["policy"] == "lgbm"]
+    high = table_all[table_all["policy"] == "always_high"]
+    if not wo.empty and not lgbm.empty and not high.empty:
+        wo_tpr = wo.iloc[0]["traj_pass_rate"] * 100
+        lgbm_tpr = lgbm.iloc[0]["traj_pass_rate"] * 100
+        lgbm_sav = lgbm.iloc[0]["savings_aware_%"]
+        lines.append(
+            f"The workload-only baseline passes more trajectories ({wo_tpr:.1f}%) "
+            f"than the LightGBM router ({lgbm_tpr:.1f}%). This is because workload is "
+            "the dominant routing signal in TwinRouterBench \u2014 168 of 170 high-tier "
+            "steps are swebench. The router's advantage is cost: it saves "
+            f"{lgbm_sav:.0f}% vs always-high while the workload-only baseline saves less."
+        )
+    else:
+        lines.append(
+            "The workload-only baseline passes more trajectories than the LightGBM "
+            "router. The router's advantage is cost savings vs always-high."
+        )
+    lines.append("")
+
+    lines.append("## Results")
+    lines.append("")
+    lines.append("All numbers come from `scripts/run_static.py` writing to `results/`.")
+    lines.append("5-fold trajectory-grouped CV (stratified by workload).")
+    lines.append("Mean \u00b1 std across folds.")
+    lines.append("Savings are % of always-high cost.")
+    lines.append("")
+    lines.append("### All workloads")
+    lines.append("")
     lines.extend(_markdown_table(table_all))
     lines.append("")
     lines.append("### SWE-bench only")
@@ -345,38 +366,10 @@ def _write_readme(table_all: pd.DataFrame, table_swe: pd.DataFrame, results_dir:
     lines.append("horizon exceeds the longest actual run, so switching never saves money.")
     lines.append("")
 
-    # Live evaluation section (from run_live.py results if available)
-    live_csv = results_dir / "live_results.csv"
-    if live_csv.exists():
-        live_df = pd.read_csv(live_csv)
-        lines.append("### Live evaluation (trajectory replay)")
-        lines.append("")
-        lines.append("Three Qwen2.5-Instruct-AWQ models (3B, 7B, 14B) replay 30 trajectories.")
-        lines.append("At each step the policy picks a tier, the model generates a response,")
-        lines.append("and we record real token counts. Generated by `scripts/run_live.py`.")
-        lines.append("")
-        lines.append(
-            "| Policy | Tasks | Steps | Prompt Tokens | Compl Tokens "
-            "| Est. Cost | Savings vs Largest |"
-        )
-        lines.append(
-            "|--------|-------|-------|---------------|----------"
-            "----|-----------|-------------------|"
-        )
-        for _, r in live_df.iterrows():
-            sav = r.get("savings_vs_largest_%", 0.0)
-            sav_str = f"{sav:.1f}%" if r["policy"] != "always_largest" else "\u2014"
-            lines.append(
-                f"| {r['policy']} | {r['tasks']} | {r['total_steps']} "
-                f"| {r['prompt_tokens']:,.0f} | {r['completion_tokens']:,.0f} "
-                f"| ${r['estimated_cost_usd']:.4f} | {sav_str} |"
-            )
-        lines.append("")
-
     lines.append("## Quick start")
     lines.append("")
     lines.append("```bash")
-    lines.append("pip install -e . && pip install -e ./TwinRouterBench")
+    lines.append("pip install -e . && pip install -e ../TwinRouterBench")
     lines.append("python scripts/run_static.py          # static evaluation")
     lines.append("python scripts/generate_chart.py      # main chart")
     lines.append("python scripts/run_live.py --dry-run   # live pipeline (mock tokens)")
@@ -403,8 +396,8 @@ def _write_readme(table_all: pd.DataFrame, table_swe: pd.DataFrame, results_dir:
     lines.append("- 970 labelled steps from TwinRouterBench; swebench dominates the high tier.")
     lines.append("- Static token counts approximated (chars // 4); output is a fixed 500.")
     lines.append("- Mid and mid_high tiers share the same 7B model (3 models for 4 tiers).")
-    lines.append("- The router trades some trajectory pass rate for cost savings \u2014 it")
-    lines.append("  under-provisions 12% of steps vs 0% for always-high.")
+    lines.append("- The router trades trajectory pass rate for cost savings \u2014 workload-only")
+    lines.append("  passes more trajectories but costs more.")
     lines.append("- Evaluated on one dataset; production routing needs domain calibration.")
     lines.append("")
     lines.append("## References")
@@ -420,10 +413,10 @@ def _write_readme(table_all: pd.DataFrame, table_swe: pd.DataFrame, results_dir:
 
 
 def _markdown_table(df: pd.DataFrame) -> list[str]:
-    """Format a results DataFrame as a Markdown table."""
+    """Format a results DataFrame as a Markdown table with mean \u00b1 std."""
     rows = [
-        "| Policy | StepPass | TrajPass | Exact | Cost(aw) | Sav%(aw) |",
-        "|--------|----------|----------|-------|----------|----------|",
+        "| Policy | StepPass | TrajPass | Exact | Cost(aw) | Savings |",
+        "|--------|----------|----------|-------|----------|---------|",
     ]
     for _, r in df.iterrows():
         name = r["policy"]
@@ -431,16 +424,15 @@ def _markdown_table(df: pd.DataFrame) -> list[str]:
         tpr = f"{r['traj_pass_rate'] * 100:.1f}"
         em = f"{r['exact_match'] * 100:.1f}"
 
-        spr_ci = r.get("spr_ci", "")
-        tpr_ci = r.get("tpr_ci", "")
-        emr_ci = r.get("emr_ci", "")
-
-        if spr_ci:
-            spr = f"{spr} {spr_ci}"
-        if tpr_ci:
-            tpr = f"{tpr} {tpr_ci}"
-        if emr_ci:
-            em = f"{em} {emr_ci}"
+        spr_std = r.get("step_pass_rate_std", 0)
+        tpr_std = r.get("traj_pass_rate_std", 0)
+        em_std = r.get("exact_match_std", 0)
+        if spr_std and not pd.isna(spr_std):
+            spr = f"{spr}\u00b1{spr_std * 100:.1f}"
+        if tpr_std and not pd.isna(tpr_std):
+            tpr = f"{tpr}\u00b1{tpr_std * 100:.1f}"
+        if em_std and not pd.isna(em_std):
+            em = f"{em}\u00b1{em_std * 100:.1f}"
 
         cost_aw = f"${r['cost_aware_usd']:.2f}"
         sav = r.get("savings_aware_%", 0.0)

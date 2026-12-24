@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from src.eval.data import TIER_ID_TO_NAME
-from src.router.cost import TIER_CACHE_READ_USD_PER_1M, TIER_OUTPUT_USD_PER_1M
+from src.router.cost import TIER_CACHE_WRITE_USD_PER_1M, TIER_OUTPUT_USD_PER_1M
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -33,14 +33,14 @@ class StepResult:
 
 
 def estimated_cost(tier: str, prompt_tokens: int, completion_tokens: int) -> float:
-    """Estimated cost = prompt × cache_read_price + completion × output_price.
+    """Estimated cost = prompt × cache_write_price + completion × output_price.
 
-    Uses cache_read (not cache_write) because in a warm-cache scenario the
-    prompt prefix is already cached. This gives the most favourable cost
-    estimate for each tier, matching the "estimated cost" intent.
+    Bills prompt tokens as cache_write (cold cache) because model-batched
+    execution interleaves steps from different trajectories — no step sees
+    a warm cache from the previous step.
     """
     return (
-        prompt_tokens * TIER_CACHE_READ_USD_PER_1M[tier]
+        prompt_tokens * TIER_CACHE_WRITE_USD_PER_1M[tier]
         + completion_tokens * TIER_OUTPUT_USD_PER_1M[tier]
     ) / 1_000_000
 

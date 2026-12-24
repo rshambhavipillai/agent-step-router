@@ -11,3 +11,4 @@ TwinRouterBench/
 =4.0
 .pytest_cache/
 .ruff_cache/
+results/mock_*
