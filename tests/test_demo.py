@@ -8,13 +8,13 @@ from pathlib import Path
 import pandas as pd
 import pytest
 from demo.app import (
+    EXAMPLES,
     MODELS,
     POLICY_NAMES,
-    disagreements,
-    first_example,
     format_reference,
     load_live_steps,
     load_policies,
+    load_requests,
     verdict,
 )
 from scripts.generate_chart import generate_chart
@@ -34,29 +34,15 @@ class TestLiveSteps:
         path.write_text("\n\n".join(json.dumps(r) for r in rows), encoding="utf-8")
         assert load_live_steps(path)["step"].tolist() == [1]
 
-    def test_disagreements_keeps_only_mixed_steps(self) -> None:
-        df = pd.DataFrame([
-            _step("3B", 1, True), _step("14B", 1, True),
-            _step("3B", 2, False), _step("14B", 2, True),
-        ])
-        assert set(disagreements(df)["step"]) == {2}
-
-    def test_first_example_prefers_14b_right_and_3b_wrong(self) -> None:
-        df = pd.DataFrame([
-            _step("3B", 1, True), _step("14B", 1, True),
-            _step("3B", 2, False), _step("14B", 2, True),
-        ])
-        assert first_example(df) == ("t1", 2)
-
     def test_saved_results_have_every_model_for_every_step(self) -> None:
         counts = load_live_steps().groupby(["task", "step"])["model"].nunique()
         assert (counts == len(MODELS)).all()
 
 
 def test_verdict_and_reference_format() -> None:
-    assert verdict(True, True) == "Same tool, same arguments"
-    assert verdict(True, False) == "Same tool, different arguments"
-    assert verdict(False, False) == "Different tool or no valid call"
+    assert verdict(True, True) == "Matched the expected action"
+    assert verdict(True, False) == "Right tool, different details"
+    assert verdict(False, False) == "Different action"
     assert json.loads(format_reference([["f", '{"a": 1}']])) == [
         {"name": "f", "arguments": {"a": 1}}
     ]
@@ -64,15 +50,38 @@ def test_verdict_and_reference_format() -> None:
 
 def test_load_policies_uses_saved_table() -> None:
     df = load_policies()
-    assert set(df["Policy"]) == set(POLICY_NAMES.values())
-    assert df["Tasks fully passed (%)"].between(0, 100).all()
+    assert set(df["Approach"]) == set(POLICY_NAMES.values())
+    assert df["Tasks passed (%)"].between(0, 100).all()
+
+
+def test_every_step_has_a_request() -> None:
+    steps = load_live_steps()
+    assert set(load_requests()) == set(zip(steps["task"], steps["step"], strict=True))
+
+
+def test_example_claims_match_the_saved_answers() -> None:
+    steps = load_live_steps().set_index(["task", "step", "model"])
+    correct = {
+        "Buy shares": {"14B"},
+        "Cancel a trip": {"3B", "7B", "14B"},
+        "Report a problem": {"14B"},
+        "Compare two files": {"14B"},
+        "Count words": {"7B"},
+    }
+    for e in EXAMPLES:
+        matched = {m for m in MODELS if steps.loc[(e.task, e.step, m), "exact_call"]}
+        assert matched == correct[e.title], e.title
+        assert set(e.summaries) == set(MODELS)
+    shares = EXAMPLES[0]
+    assert "150.5" in steps.loc[(shares.task, shares.step, "3B"), "reply"]
+    assert "182.5" in steps.loc[(shares.task, shares.step, "7B"), "reply"]
 
 
 def test_app_runs_without_errors() -> None:
     testing = pytest.importorskip("streamlit.testing.v1")
     app = testing.AppTest.from_file(APP_PATH, default_timeout=60).run()
     assert not app.exception
-    app.toggle[0].set_value(False).run()
+    app.toggle(key="browse").set_value(True).run()
     assert not app.exception
 
 
