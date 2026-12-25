@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -40,16 +41,18 @@ MAX_TURNS = 40
 TOOLS = "Read,Edit,Write,Glob,Grep"
 MODEL_TIMEOUT = 20 * 60
 TEST_FILE = re.compile(
-    r"(^|/)(tests?|__tests__|spec)/|(^|/)(test_[^/]*|conftest\.py|pytest\.ini|tox\.ini)$"
+    r"(^|/)(tests?|__tests__|spec)/|(^|/)(test_[^/]*|conftest\.py|pytest\.(ini|toml)|tox\.ini)$"
     r"|(_test|\.test|\.spec)\.[^/]+$"
     r"|(^|/)(pyproject\.toml|setup\.cfg|package\.json|Makefile|noxfile\.py)$"
-    r"|(^|/)((jest|vitest)\.config\.[^/]+|(site|user)customize\.py)$"
+    r"|(^|/)((jest|vitest|playwright)\.config\.[^/]+|(site|user)customize\.py)$"
 )
 SECRET_FILE = re.compile(
-    r"(^|/)(\.env(\.(?!example$|sample$|template$)[^/]+)?|\.netrc|\.npmrc|\.pypirc"
-    r"|id_(rsa|dsa|ecdsa|ed25519)|credentials(\.json)?|secrets\.[^/]+|[^/]+\.(pem|key|p12|pfx))$"
+    r"(^|/)(\.env(rc)?|\.env\.(?!(example|sample|template)$)[^/]+|\.netrc|\.npmrc|\.pypirc"
+    r"|id_(rsa|dsa|ecdsa|ed25519)|[^/]*credentials(\.json)?|secrets\.[^/]+"
+    r"|[^/]*service[-_]?account[^/]*\.json|[^/]+\.(pem|key|p12|pfx))$",
+    re.IGNORECASE,
 )
-SECRET_VARIABLE = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL", re.IGNORECASE)
+SECRET_VARIABLE = re.compile(r"KEY|TOKEN|SECRET|PASS|CREDENTIAL|DATABASE_URL|_DSN$", re.IGNORECASE)
 EXAMPLE_TASK = "Fix split_bill so that the shares always add up to the total"
 EXAMPLE_FILES = {
     "bill.py": '''def split_bill(total_cents: int, people: int) -> list[int]:
@@ -155,6 +158,7 @@ def copy_files(root: Path, files: list[str], target: Path) -> None:
     for name in files:
         (target / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(root / name, target / name)
+        (target / name).chmod((target / name).stat().st_mode | stat.S_IWUSR)
 
 
 def restore_tests(snapshot: Path, files: list[str], copy: Path) -> None:
@@ -172,7 +176,7 @@ def run_tests(command: str, copy: Path, inside: Path, timeout: float) -> tuple[b
     Python imports the copy's code. Variables that look like secrets are not passed on,
     because the tests run code written by a model. The result is None after a timeout.
     """
-    paths = [str(copy), str(copy / "src"), os.environ.get("PYTHONPATH", "")]
+    paths = [str(copy), str(copy / "src"), str(copy / inside), os.environ.get("PYTHONPATH", "")]
     safe = {k: v for k, v in os.environ.items() if not SECRET_VARIABLE.search(k)}
     env = {**safe, "PYTHONPATH": os.pathsep.join(p for p in paths if p),
            "PYTHONDONTWRITEBYTECODE": "1"}

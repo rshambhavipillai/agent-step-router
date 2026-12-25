@@ -246,14 +246,25 @@ def test_links_cannot_bring_in_outside_files(project: Path, tmp_path: Path) -> N
     assert not {"folder", "note.txt"} & set(files)
 
 
+@pytest.mark.parametrize(("name", "secret"), [
+    (".envrc", True), (".env.local", True), (".env.example.local", True), ("a/server.PEM", True),
+    ("my-service-account.json", True), ("application_default_credentials.json", True),
+    (".env.example", False), ("src/environment.py", False), ("src/keyboard.py", False),
+])
+def test_secret_file_names(name: str, secret: bool) -> None:
+    assert bool(compare_module.SECRET_FILE.search(name)) == secret
+
+
 def test_tests_do_not_get_secret_variables(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("MY_API_KEY", "hidden")
+    for name in ("MY_API_KEY", "PGPASSWORD", "DATABASE_URL"):
+        monkeypatch.setenv(name, "hidden")
     monkeypatch.setenv("PLAIN_SETTING", "shown")
     show = f'"{sys.executable}" -c "import os; print(sorted(os.environ))"'
     _, output = run_tests(show, tmp_path, Path(), 30)
-    assert "MY_API_KEY" not in output and "PLAIN_SETTING" in output
+    assert "PLAIN_SETTING" in output
+    assert not any(n in output for n in ("MY_API_KEY", "PGPASSWORD", "DATABASE_URL"))
 
 
 def test_tests_run_from_the_users_subfolder_and_slow_ones_stop_early(
