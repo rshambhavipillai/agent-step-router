@@ -6,115 +6,74 @@ import json
 from pathlib import Path
 
 import pandas as pd
+import pytest
 from demo.app import (
-    checkpoint_to_summary,
-    checkpoint_trajectory_detail,
-    load_checkpoint,
-    load_static_results,
+    MODELS,
+    POLICY_NAMES,
+    disagreements,
+    first_example,
+    format_reference,
+    load_live_steps,
+    load_policies,
+    verdict,
 )
 from scripts.generate_chart import generate_chart
 
+APP_PATH = Path(__file__).resolve().parent.parent / "demo" / "app.py"
 
-def _make_checkpoint_record(
-    task_key: str = "bfcl||test_task",
-    policy: str = "router",
-    n_steps: int = 3,
-) -> dict:
-    steps = [
-        {
-            "task_key": task_key,
-            "step_index": i + 1,
-            "tier": "low" if i % 2 == 0 else "high",
-            "model_id": "mock-model",
-            "prompt_tokens": 1000 * (i + 1),
-            "completion_tokens": 100,
-            "estimated_cost_usd": 0.01 * (i + 1),
-        }
-        for i in range(n_steps)
+
+def _step(model: str, step: int, exact: bool, status: str = "ok") -> dict:
+    return {"model": model, "task": "t1", "step": step, "status": status,
+            "right_tool": exact, "exact_call": exact}
+
+
+class TestLiveSteps:
+    def test_skips_unfinished_steps_and_blank_lines(self, tmp_path: Path) -> None:
+        path = tmp_path / "steps.jsonl"
+        rows = [_step("3B", 1, True), _step("3B", 2, False, status="too_long")]
+        path.write_text("\n\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+        assert load_live_steps(path)["step"].tolist() == [1]
+
+    def test_disagreements_keeps_only_mixed_steps(self) -> None:
+        df = pd.DataFrame([
+            _step("3B", 1, True), _step("14B", 1, True),
+            _step("3B", 2, False), _step("14B", 2, True),
+        ])
+        assert set(disagreements(df)["step"]) == {2}
+
+    def test_first_example_prefers_14b_right_and_3b_wrong(self) -> None:
+        df = pd.DataFrame([
+            _step("3B", 1, True), _step("14B", 1, True),
+            _step("3B", 2, False), _step("14B", 2, True),
+        ])
+        assert first_example(df) == ("t1", 2)
+
+    def test_saved_results_have_every_model_for_every_step(self) -> None:
+        counts = load_live_steps().groupby(["task", "step"])["model"].nunique()
+        assert (counts == len(MODELS)).all()
+
+
+def test_verdict_and_reference_format() -> None:
+    assert verdict(True, True) == "Same tool, same arguments"
+    assert verdict(True, False) == "Same tool, different arguments"
+    assert verdict(False, False) == "Different tool or no valid call"
+    assert json.loads(format_reference([["f", '{"a": 1}']])) == [
+        {"name": "f", "arguments": {"a": 1}}
     ]
-    return {
-        "task_key": task_key,
-        "policy": policy,
-        "steps": steps,
-        "total_prompt_tokens": sum(s["prompt_tokens"] for s in steps),
-        "total_completion_tokens": sum(s["completion_tokens"] for s in steps),
-        "estimated_cost_usd": sum(s["estimated_cost_usd"] for s in steps),
-    }
 
 
-class TestLoadCheckpoint:
-    def test_missing_file_returns_empty(self, tmp_path: Path) -> None:
-        result = load_checkpoint(tmp_path / "nonexistent.jsonl")
-        assert result == []
-
-    def test_loads_jsonl(self, tmp_path: Path) -> None:
-        path = tmp_path / "ckpt.jsonl"
-        rec1 = _make_checkpoint_record("t1", "router")
-        rec2 = _make_checkpoint_record("t1", "always_largest")
-        path.write_text(
-            json.dumps(rec1) + "\n" + json.dumps(rec2) + "\n",
-            encoding="utf-8",
-        )
-        records = load_checkpoint(path)
-        assert len(records) == 2
-        assert records[0]["task_key"] == "t1"
-        assert records[1]["policy"] == "always_largest"
-
-    def test_skips_blank_lines(self, tmp_path: Path) -> None:
-        path = tmp_path / "ckpt.jsonl"
-        rec = _make_checkpoint_record()
-        path.write_text(
-            "\n" + json.dumps(rec) + "\n\n",
-            encoding="utf-8",
-        )
-        assert len(load_checkpoint(path)) == 1
+def test_load_policies_uses_saved_table() -> None:
+    df = load_policies()
+    assert set(df["Policy"]) == set(POLICY_NAMES.values())
+    assert df["Tasks fully passed (%)"].between(0, 100).all()
 
 
-class TestLoadStaticResults:
-    def test_missing_file_returns_empty(self, tmp_path: Path) -> None:
-        result = load_static_results(tmp_path / "nope.csv")
-        assert result.empty
-
-    def test_loads_csv(self, tmp_path: Path) -> None:
-        path = tmp_path / "results.csv"
-        df = pd.DataFrame({"policy": ["a", "b"], "cost": [1.0, 2.0]})
-        df.to_csv(path, index=False)
-        loaded = load_static_results(path)
-        assert len(loaded) == 2
-        assert list(loaded["policy"]) == ["a", "b"]
-
-
-class TestCheckpointToSummary:
-    def test_empty_returns_empty(self) -> None:
-        assert checkpoint_to_summary([]).empty
-
-    def test_aggregates_by_policy(self) -> None:
-        records = [
-            _make_checkpoint_record("t1", "router", 3),
-            _make_checkpoint_record("t2", "router", 2),
-            _make_checkpoint_record("t1", "always_largest", 3),
-        ]
-        summary = checkpoint_to_summary(records)
-        assert set(summary["policy"]) == {"router", "always_largest"}
-        router_row = summary[summary["policy"] == "router"].iloc[0]
-        assert router_row["tasks"] == 2
-        assert router_row["total_steps"] == 5
-
-
-class TestCheckpointTrajectoryDetail:
-    def test_builds_step_table(self) -> None:
-        records = [
-            _make_checkpoint_record("t1", "router", 2),
-            _make_checkpoint_record("t1", "always_largest", 2),
-        ]
-        detail = checkpoint_trajectory_detail(records, "t1")
-        assert len(detail) == 2
-        assert "router_tier" in detail.columns
-        assert "always_largest_tier" in detail.columns
-
-    def test_missing_task_returns_empty(self) -> None:
-        records = [_make_checkpoint_record("t1", "router")]
-        assert checkpoint_trajectory_detail(records, "t2").empty
+def test_app_runs_without_errors() -> None:
+    testing = pytest.importorskip("streamlit.testing.v1")
+    app = testing.AppTest.from_file(APP_PATH, default_timeout=60).run()
+    assert not app.exception
+    app.toggle[0].set_value(False).run()
+    assert not app.exception
 
 
 class TestGenerateChart:
