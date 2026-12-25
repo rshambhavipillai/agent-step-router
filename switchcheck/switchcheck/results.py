@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -15,8 +16,9 @@ TASK_TYPES: dict[str, str] = {
     "bug fix": r"\b(fix|bugs?|errors?|broken|crash(es)?|fails?|failing|wrong|incorrect)\b",
     "refactor": r"\b(refactor|clean ?up|simplify|rename|restructure|reorgani[sz]e|split)\b",
     "feature": r"\b(add|build|create|implement|support|make|write|new)\b",
-    "question": r"^\s*(what|why|how|where|when|which|who|explain|describe|does|is|can)\b|\?\s*$",
+    "question": r"^(what|why|how|where|when|which|who|explain|describe|does|do|is|are|can)\b",
 }
+POLITE = re.compile(r"^\s*(please\s+)?((can|could|would|will) you\s+)?(please\s+)?", re.IGNORECASE)
 OTHER = "other"
 
 
@@ -36,14 +38,19 @@ class Run:
 
 def guess_type(task: str) -> str:
     """Guess the task type from its words."""
-    if re.search(TASK_TYPES["question"], task, re.IGNORECASE) and not re.match(
-        r"\s*(can|could) you\b", task, re.IGNORECASE
-    ):
+    task = POLITE.sub("", task, count=1).strip()
+    if re.search(TASK_TYPES["question"], task, re.IGNORECASE):
         return "question"
     for name, pattern in TASK_TYPES.items():
         if name != "question" and re.search(pattern, task, re.IGNORECASE):
             return name
-    return OTHER
+    return "question" if task.endswith("?") else OTHER
+
+
+def git_root() -> Path | None:
+    """Top folder of the current Git project."""
+    top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, check=False)
+    return None if top.returncode else Path(top.stdout.decode("utf-8").strip())
 
 
 def results_file() -> Path:
@@ -55,6 +62,8 @@ def results_file() -> Path:
 def save_run(run: Run) -> None:
     path = results_file()
     path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch(mode=0o600)  # task texts are private
+    path.chmod(0o600)
     with path.open("a", encoding="utf-8") as f:
         f.write(json.dumps(asdict(run), ensure_ascii=False) + "\n")
 

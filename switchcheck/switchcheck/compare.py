@@ -2,13 +2,14 @@
 
 Every attempt starts from a fresh copy of the project in a temporary folder. The model
 runs in Claude Code's restricted mode, so it can edit files in that copy but cannot run
-commands. Test files are put back before the tests run, so a model cannot pass by
-changing the tests.
+commands. Test files and test settings are put back before the tests run, so a model
+cannot pass by changing the tests.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -24,7 +25,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from switchcheck.judge import Prices
-from switchcheck.results import OTHER, TASK_TYPES, Run, guess_type, results_file, save_run
+from switchcheck.results import (
+    OTHER,
+    TASK_TYPES,
+    Run,
+    git_root,
+    guess_type,
+    results_file,
+    save_run,
+)
 
 MAX_ATTEMPTS = 12
 MAX_TURNS = 40
@@ -33,7 +42,14 @@ MODEL_TIMEOUT = 20 * 60
 TEST_FILE = re.compile(
     r"(^|/)(tests?|__tests__|spec)/|(^|/)(test_[^/]*|conftest\.py|pytest\.ini|tox\.ini)$"
     r"|(_test|\.test|\.spec)\.[^/]+$"
+    r"|(^|/)(pyproject\.toml|setup\.cfg|package\.json|Makefile|noxfile\.py)$"
+    r"|(^|/)((jest|vitest)\.config\.[^/]+|(site|user)customize\.py)$"
 )
+SECRET_FILE = re.compile(
+    r"(^|/)(\.env(\.(?!example$|sample$|template$)[^/]+)?|\.netrc|\.npmrc|\.pypirc"
+    r"|id_(rsa|dsa|ecdsa|ed25519)|credentials(\.json)?|secrets\.[^/]+|[^/]+\.(pem|key|p12|pfx))$"
+)
+SECRET_VARIABLE = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL", re.IGNORECASE)
 EXAMPLE_TASK = "Fix split_bill so that the shares always add up to the total"
 EXAMPLE_FILES = {
     "bill.py": '''def split_bill(total_cents: int, people: int) -> list[int]:
@@ -86,7 +102,9 @@ def run_command(command: str | list[str], folder: Path, timeout: float, text: st
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as feed:
         feed.write(text.encode("utf-8"))
         feed.seek(0)
-        process = subprocess.Popen(
+        # A text command is the user's own --test value, so it needs a shell. Nothing written
+        # by a model ever becomes part of a command.
+        process = subprocess.Popen(  # nosemgrep
             command, cwd=folder, shell=isinstance(command, str), stdin=feed, stdout=out,
             stderr=subprocess.STDOUT, env=env, **group,
         )
@@ -106,40 +124,60 @@ def run_command(command: str | list[str], folder: Path, timeout: float, text: st
         return code, out.read().decode("utf-8", errors="replace")
 
 
-def project_files(root: Path) -> list[str]:
-    """Files Git knows about, plus new ones. Ignored files such as .env stay out."""
-    done = subprocess.run(
-        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-        cwd=root, capture_output=True, check=False,
-    )
+def _git_list(root: Path, *options: str) -> set[str]:
+    done = subprocess.run(["git", "ls-files", "-z", *options], cwd=root, capture_output=True,
+                          check=False)
     if done.returncode:
         raise CompareError("Run this inside a Git project.")
-    names = done.stdout.decode("utf-8", errors="replace").split("\0")
-    return sorted({n for n in names if n and (root / n).is_file()})
+    return {n for n in done.stdout.decode("utf-8", errors="replace").split("\0") if n}
+
+
+def project_files(root: Path) -> tuple[list[str], list[str]]:
+    """Return (files to copy, files left out for safety).
+
+    Ignored files stay out, even if Git tracked them before they were ignored. So do
+    links, which can point outside the project, and files that usually hold secrets.
+    """
+    if any(entry.startswith("160000 ") for entry in _git_list(root, "--stage")):
+        raise CompareError("Projects with Git submodules are not supported yet.")
+    names = _git_list(root, "--cached", "--others", "--exclude-standard")
+    unsafe = _git_list(root, "--cached", "--ignored", "--exclude-standard")
+    inside = root.resolve()
+    for name in names:
+        path = root / name
+        linked = path.is_symlink() or path.resolve() != inside / name
+        if linked or SECRET_FILE.search(name):
+            unsafe.add(name)
+    return sorted(n for n in names - unsafe if (root / n).is_file()), sorted(unsafe)
 
 
 def copy_files(root: Path, files: list[str], target: Path) -> None:
     for name in files:
         (target / name).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(root / name, target / name)
+        shutil.copy(root / name, target / name)
 
 
-def restore_tests(root: Path, files: list[str], copy: Path) -> None:
+def restore_tests(snapshot: Path, files: list[str], copy: Path) -> None:
     """Undo every change the model made to test files."""
     for path in list(copy.rglob("*")):
         name = path.relative_to(copy).as_posix()
         if path.is_file() and TEST_FILE.search(name) and name not in files:
             path.unlink()
-    copy_files(root, [f for f in files if TEST_FILE.search(f)], copy)
+    copy_files(snapshot, [f for f in files if TEST_FILE.search(f)], copy)
 
 
-def run_tests(command: str, copy: Path, timeout: float) -> tuple[bool, str]:
-    """Run the tests on the copy, and make Python import the copy's code."""
+def run_tests(command: str, copy: Path, inside: Path, timeout: float) -> tuple[bool | None, str]:
+    """Run the tests on the copy, from the same subfolder the user is in.
+
+    Python imports the copy's code. Variables that look like secrets are not passed on,
+    because the tests run code written by a model. The result is None after a timeout.
+    """
     paths = [str(copy), str(copy / "src"), os.environ.get("PYTHONPATH", "")]
-    env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in paths if p),
+    safe = {k: v for k, v in os.environ.items() if not SECRET_VARIABLE.search(k)}
+    env = {**safe, "PYTHONPATH": os.pathsep.join(p for p in paths if p),
            "PYTHONDONTWRITEBYTECODE": "1"}
-    code, output = run_command(command, copy, timeout, env=env)
-    return code == 0, output
+    code, output = run_command(command, copy / inside, timeout, env=env)
+    return None if code is None else code == 0, output
 
 
 def ask_claude(task: str, model: str, folder: Path, max_cost: float) -> Answer:
@@ -188,17 +226,29 @@ def _last_result(output: str) -> dict | None:
     return None
 
 
-def compare(root: Path, task: str, test: str, models: Sequence[str], runs: int,
+def compare(root: Path, inside: Path, task: str, test: str, models: Sequence[str], runs: int,
             max_cost: float, test_timeout: float, task_type: str, prices: Prices,
             confirm: Callable[[], bool], save: bool = True) -> list[Run]:
     """Run every attempt and save each result as soon as it is known."""
-    files = project_files(root)
+    files, left_out = project_files(root)
+    if left_out:
+        shown = ", ".join(left_out[:5]) + (", ..." if len(left_out) > 5 else "")
+        print(f"Left out for safety: {shown}")
+    # Two folders with the same name are still two projects.
+    project = f"{root.name}-{hashlib.sha256(str(root.resolve()).encode()).hexdigest()[:8]}"
     results: list[Run] = []
     with tempfile.TemporaryDirectory(prefix="switchcheck-", ignore_cleanup_errors=True) as temp:
-        before = Path(temp) / "before"
-        copy_files(root, files, before)
+        snapshot, before = Path(temp) / "snapshot", Path(temp) / "before"
+        copy_files(root, files, snapshot)
+        copy_files(snapshot, files, before)
+        (before / inside).mkdir(parents=True, exist_ok=True)
         print(f"Running your tests on a clean copy: {test}")
-        passed, output = run_tests(test, before, test_timeout)
+        passed, output = run_tests(test, before, inside, test_timeout)
+        if passed is None:
+            raise CompareError(
+                f"Your tests did not finish within {test_timeout:.0f} seconds. "
+                "Choose a faster test command or raise --test-timeout."
+            )
         if passed:
             raise CompareError(
                 "The tests already pass, so they cannot show which model solves the task.\n"
@@ -212,8 +262,8 @@ def compare(root: Path, task: str, test: str, models: Sequence[str], runs: int,
 
         for number in range(1, runs + 1):
             for model in models:
-                copy = Path(temp) / f"{model}-{number}".replace("/", "-")
-                copy_files(root, files, copy)
+                copy = Path(tempfile.mkdtemp(prefix="attempt-", dir=temp))
+                copy_files(snapshot, files, copy)
                 print(f"  {model}, run {number}: working...", flush=True)
                 started = time.monotonic()
                 try:
@@ -222,17 +272,20 @@ def compare(root: Path, task: str, test: str, models: Sequence[str], runs: int,
                     print(f"\nStopped, and this attempt is not counted. {problem}")
                     return results
                 seconds = time.monotonic() - started
-                restore_tests(root, files, copy)
-                passed, _ = run_tests(test, copy, test_timeout)
+                restore_tests(snapshot, files, copy)
+                (copy / inside).mkdir(parents=True, exist_ok=True)
+                passed, _ = run_tests(test, copy, inside, test_timeout)
                 run = Run(
                     time=datetime.now(UTC).isoformat(timespec="seconds"),
-                    project=root.name, task=task, task_type=task_type, model=answer.model,
-                    passed=passed, cost=round(answer.cost, 4), seconds=round(seconds, 1),
+                    project=project, task=task, task_type=task_type, model=answer.model,
+                    passed=bool(passed), cost=round(answer.cost, 4), seconds=round(seconds, 1),
                 )
                 if save:
                     save_run(run)
                 results.append(run)
                 note = " (reached the limit)" if answer.hit_limit else ""
+                if passed is None:  # they finished before the change, so the change is at fault
+                    note += " (tests never finished)"
                 print(f"  {prices.name(run.model)}, run {number}: "
                       f"{'passed' if passed else 'failed'}{note}, ${run.cost:.2f}, "
                       f"{seconds:.0f} s, {answer.tokens:,} tokens read")
@@ -259,10 +312,10 @@ def report(results: list[Run], prices: Prices) -> str:
 
 
 def _project_root() -> Path:
-    top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, check=False)
-    if top.returncode:
+    root = git_root()
+    if root is None:
         raise CompareError("Run this inside a Git project.")
-    return Path(top.stdout.decode("utf-8").strip())
+    return root
 
 
 def _practice_project(root: Path) -> Path:
@@ -320,7 +373,8 @@ def main(argv: Sequence[str]) -> int:
     practice = tempfile.TemporaryDirectory(prefix="switchcheck-", ignore_cleanup_errors=True)
     try:
         root = _practice_project(Path(practice.name)) if args.example else _project_root()
-        results = compare(root, args.task, args.test, models, args.runs, args.max_cost,
+        inside = Path() if args.example else Path.cwd().resolve().relative_to(root.resolve())
+        results = compare(root, inside, args.task, args.test, models, args.runs, args.max_cost,
                           args.test_timeout, task_type, prices, confirm, not args.example)
     except CompareError as problem:
         print(problem, file=sys.stderr)

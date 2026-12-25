@@ -73,14 +73,17 @@ switchcheck compare "Fix the date bug" --test "pytest -q" --models opus,sonnet,h
 
 First write a test that fails now and should pass when the task is done. Then `compare`:
 
-1. copies your project to a temporary folder, without files that Git ignores (such as `.env`)
+1. copies your project to a temporary folder, without files that Git ignores, links, or files
+   that usually hold secrets (such as `.env` or `*.pem`)
 2. checks that the tests fail before the change, so passing means something
 3. shows the plan and the highest expected cost, and asks before it starts
 4. lets each model edit its own copy, without running commands, searching the web, or using
    your connected apps, plugins and personal instructions
-5. puts the original test files back, runs your tests, and reports the cost per solved task
+5. puts the original test files and settings such as `pyproject.toml` back, runs your tests, and reports the cost per solved task
 
-Your project is not changed. Your tests do run code written by the models on your computer.
+Your project is not changed. **Your tests do run code written by the models on your computer**,
+with your user rights. Variables that look like secrets are not passed to the tests, but this is
+not a sandbox. Use it only on projects and tasks you would give to Claude Code anyway.
 It needs Claude Code 2.1.259 or later. Each attempt stops near `--max-cost` (default $0.50),
 and one command makes 12 attempts at most.
 
@@ -114,7 +117,8 @@ Results stay on your computer in `~/.switchcheck/results.jsonl`, including your 
 - Checking past switches covers cost, not quality. Only `compare` checks the results, and only as
   well as your tests do.
 - `compare` is harder than normal use, because the models cannot run your tests while working.
-- Tests that need files ignored by Git will fail on the copy.
+- Tests that need files ignored by Git, links or secrets will fail on the copy. Projects with Git
+  submodules are not supported.
 - `suggest` knows the type of a task, not how hard it is. It has not yet been tested against simply
   using one model for everything.
 - Subagents are not included. Fast mode is priced as standard.

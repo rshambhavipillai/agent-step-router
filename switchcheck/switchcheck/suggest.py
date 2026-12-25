@@ -15,7 +15,7 @@ from pathlib import Path
 
 from switchcheck.judge import Prices
 from switchcheck.logs import find_sessions, projects_dir, read_session
-from switchcheck.results import OTHER, TASK_TYPES, Run, guess_type, load_runs
+from switchcheck.results import OTHER, TASK_TYPES, Run, git_root, guess_type, load_runs
 
 MIN_TASKS = 5
 GOOD_TASKS = 15
@@ -58,32 +58,35 @@ def choose(found: list[Record]) -> Record | None:
     return min(good, key=lambda r: r.cost_per_solved or 0, default=None)
 
 
-def switching_note(prices: Prices, folder: Path, target: str | None, now: datetime) -> str | None:
-    """Warn if a recent conversation in this folder would have to be read again."""
-    name = re.sub(r"[^A-Za-z0-9]", "-", str(folder))
-    paths = [p for p in find_sessions(projects_dir()) if p.parent.name.lower() == name.lower()]
+def switching_note(prices: Prices, folders: list[Path], target: str | None, family: str,
+                   now: datetime) -> str | None:
+    """Warn if a recent conversation in these folders would have to be read again."""
+    names = {re.sub(r"[^A-Za-z0-9]", "-", str(f)).lower() for f in folders}
+    paths = [p for p in find_sessions(projects_dir()) if p.parent.name.lower() in names]
     if not paths:
         return None
     steps = read_session(paths[0]).steps
     if not steps or steps[-1].time is None or steps[-1].model == target:
         return None
     last = steps[-1]
-    age = now - last.time
-    if age > timedelta(hours=1 if last.write_1h else 0, minutes=0 if last.write_1h else 5):
+    if target is None and prices.name(last.model).startswith(family):
+        return None
+    long_cache = any(s.write_1h for s in steps)
+    if now - last.time > (timedelta(hours=1) if long_cache else timedelta(minutes=5)):
         return None
     note = (f"Your latest session here uses {prices.name(last.model)} and holds about "
-            f"{last.cached:,} tokens.\nAnother model would have to read them again")
+            f"{last.prompt:,} tokens.\nAnother model would have to read them again")
     price = prices.find(target) if target else None
     if price:
-        if price.get("long_prompt") and last.cached > price["long_prompt"]["over_tokens"]:
+        if price.get("long_prompt") and last.prompt > price["long_prompt"]["over_tokens"]:
             price = price["long_prompt"]
-        write = price["write_1h" if last.write_1h else "write_5m"]
-        note += f", which costs about ${last.cached * write / 1e6:.2f}"
+        write = price["write_1h" if long_cache else "write_5m"]
+        note += f", which costs about ${last.prompt * write / 1e6:.2f}"
     return note + ".\nFor a separate task, start a new session instead."
 
 
 def advice(task: str, task_type: str, guessed: bool, runs: list[Run], prices: Prices,
-           folder: Path, now: datetime) -> str:
+           folders: list[Path], now: datetime) -> str:
     """The full suggestion with its evidence."""
     from switchcheck.cli import money, table
 
@@ -119,7 +122,8 @@ def advice(task: str, task_type: str, guessed: bool, runs: list[Run], prices: Pr
             parts.append(f"A suggestion from your results needs {MIN_TASKS} different "
                          f"{task_type} tasks\nand a model that passes {MIN_PASS_RATE:.0%} of them. "
                          "Add some with `switchcheck compare`.")
-    note = switching_note(prices, folder, best.model if best else None, now)
+    family = STARTING_RULE.get(task_type, STRONG)
+    note = switching_note(prices, folders, best.model if best else None, family, now)
     if note:
         parts.append(note)
     parts.append("This reads the type of task, not how hard it is. Use a stronger model if it "
@@ -135,6 +139,7 @@ def main(argv: Sequence[str]) -> int:
     parser.add_argument("task", help='for example "Fix the date bug in the login page"')
     parser.add_argument("--type", choices=[*TASK_TYPES, OTHER], help="type of task")
     args = parser.parse_args(argv)
+    folders = [f for f in (Path.cwd(), git_root()) if f]
     print(advice(args.task, args.type or guess_type(args.task), args.type is None, load_runs(),
-                 Prices(), Path.cwd(), datetime.now(UTC)))
+                 Prices(), folders, datetime.now(UTC)))
     return 0

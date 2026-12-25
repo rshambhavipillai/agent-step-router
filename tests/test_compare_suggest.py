@@ -14,7 +14,14 @@ from pathlib import Path
 import pytest
 from switchcheck import compare as compare_module
 from switchcheck.cli import main
-from switchcheck.compare import Answer, CompareError, ask_claude, project_files, run_command
+from switchcheck.compare import (
+    Answer,
+    CompareError,
+    ask_claude,
+    project_files,
+    run_command,
+    run_tests,
+)
 from switchcheck.judge import Prices
 from switchcheck.results import Run, guess_type, load_runs, results_file, save_run
 from switchcheck.suggest import advice, choose, records
@@ -147,7 +154,15 @@ def test_timeout_stops_the_command(tmp_path: Path) -> None:
 
 
 def test_only_git_files_are_copied(project: Path, tmp_path: Path) -> None:
-    assert project_files(project) == [".gitignore", "calc.py", "tests/test_calc.py"]
+    expected = [".gitignore", "calc.py", "tests/test_calc.py"]
+    assert project_files(project) == (expected, [])
+    # Tracked before it was ignored, and a secret that nobody ignored.
+    subprocess.run(["git", "add", "-f", ".env"], cwd=project, check=True)
+    (project / "server.pem").write_text("SECRET")
+    (project / ".env.example").write_text("SECRET=")
+    files, left_out = project_files(project)
+    assert files == sorted([".env.example", *expected])
+    assert left_out == [".env", "server.pem"]
     with pytest.raises(CompareError, match="Git project"):
         project_files(tmp_path)
 
@@ -156,6 +171,9 @@ def test_only_git_files_are_copied(project: Path, tmp_path: Path) -> None:
     ("Fix the date bug on the login page", "bug fix"),
     ("Why does this fail?", "question"),
     ("Can you add a dark mode", "feature"),
+    ("Could you please explain the cost module?", "question"),
+    ("Fix the date bug?", "bug fix"),
+    ("Ready?", "question"),
     ("Write tests for the parser", "tests"),
     ("Update the README", "docs"),
     ("Refactor the cost module", "refactor"),
@@ -209,7 +227,49 @@ def test_suggest_warns_about_rereading_a_recent_conversation(tmp_path: Path) -> 
 
     def text(minutes: int) -> str:
         now = NOW + timedelta(minutes=minutes)
-        return advice("x", "bug fix", False, runs, Prices(), Path("C:\\work.app"), now)
+        return advice("x", "bug fix", False, runs, Prices(), [Path("C:\\work.app")], now)
 
     assert "100,000 tokens" in text(10) and "$0.40" in text(10)
     assert "100,000 tokens" not in text(90)
+    guess = advice("x", "bug fix", False, [], Prices(), [Path("C:\\work.app")], NOW)
+    assert "tokens" not in guess  # it suggests Opus, which is already in use
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need extra rights on Windows")
+def test_links_cannot_bring_in_outside_files(project: Path, tmp_path: Path) -> None:
+    (tmp_path / "private").mkdir()
+    (tmp_path / "private" / "note.txt").write_text("SECRET")
+    (project / "note.txt").symlink_to(tmp_path / "private" / "note.txt")
+    (project / "folder").symlink_to(tmp_path / "private")
+    files, left_out = project_files(project)
+    assert left_out == ["folder", "note.txt"]
+    assert not {"folder", "note.txt"} & set(files)
+
+
+def test_tests_do_not_get_secret_variables(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MY_API_KEY", "hidden")
+    monkeypatch.setenv("PLAIN_SETTING", "shown")
+    show = f'"{sys.executable}" -c "import os; print(sorted(os.environ))"'
+    _, output = run_tests(show, tmp_path, Path(), 30)
+    assert "MY_API_KEY" not in output and "PLAIN_SETTING" in output
+
+
+def test_tests_run_from_the_users_subfolder_and_slow_ones_stop_early(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(compare_module, "ask_claude", _fake_models)
+    monkeypatch.chdir(project / "tests")
+    command = f"{TEST} test_calc.py"
+    assert main(["compare", "Fix it", "--test", command, "--models", "sonnet", "--yes"]) == 0
+    assert "1 of 1 run" in capsys.readouterr().out
+    slow = f'"{sys.executable}" -c "import time; time.sleep(30)"'
+    assert main(["compare", "Fix it", "--test", slow, "--test-timeout", "0.5", "--yes"]) == 1
+    assert "did not finish" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no such file modes")
+def test_results_are_private() -> None:
+    save_run(_run(HAIKU, "a", True, 0.01))
+    assert results_file().stat().st_mode & 0o077 == 0
