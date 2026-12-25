@@ -1,13 +1,21 @@
 # switchcheck
 
-**You switched models in Claude Code. Did it save money or waste it?**
+**Which Claude model is good enough for your work, and when does switching pay off?**
+
+| Command | Question it answers | Uses your Claude allowance |
+|---|---|---|
+| `switchcheck` | Did my model switches save or waste money? | No |
+| `switchcheck compare` | Does a cheaper model pass my tests too? | **Yes** |
+| `switchcheck suggest` | Which model should I use for this task? | No |
+
+## Check past switches
 
 A new model has not cached your conversation, so it must read all of it again. For a short
 trip to a cheaper model, that can cost more than it saves. `switchcheck` reads the logs that
 Claude Code keeps on your computer and checks each switch.
 
-It has no dependencies, needs no API key and sends nothing. It reads model names, token
-counts and times, and never shows your messages.
+`switchcheck` has no dependencies and needs no API key. This check sends nothing: it reads model
+names, token counts and times, and never shows your messages.
 
 ## Install
 
@@ -55,7 +63,40 @@ Prices checked 2026-12-25. Logs can miss some output tokens.
 This checks cost only, not whether the answers were good enough.
 ```
 
-## How it decides
+## Compare models on a real task
+
+```bash
+switchcheck compare --example                                  # small practice task
+switchcheck compare "Fix the date bug" --test "pytest -q"
+switchcheck compare "Fix the date bug" --test "pytest -q" --models opus,sonnet,haiku --runs 3
+```
+
+First write a test that fails now and should pass when the task is done. Then `compare`:
+
+1. copies your project to a temporary folder, without files that Git ignores (such as `.env`)
+2. checks that the tests fail before the change, so passing means something
+3. shows the plan and the highest expected cost, and asks before it starts
+4. lets each model edit its own copy, without running commands or searching the web
+5. puts the original test files back, runs your tests, and reports the cost per solved task
+
+Your project is not changed. Your tests do run code written by the models on your computer.
+It needs Claude Code 2.1.259 or later. Each attempt stops near `--max-cost` (default $0.50),
+and one command makes 12 attempts at most.
+
+## Get a suggestion
+
+```bash
+switchcheck suggest "Fix the date bug in the login page"
+```
+
+It guesses the type of task from your words and looks at your saved `compare` results for that
+type. After 5 different tasks, it suggests the model with the lowest cost per solved task among
+those that passed at least 80%. Until then it gives a general starting rule and says that it is
+not tested. It also warns you when another model would have to read a long conversation again.
+
+Results stay on your computer in `~/.switchcheck/results.jsonl`, including your task text.
+
+## How it judges a switch
 
 - "Whole session on one model" shows what the session would have cost without any switch.
 - It compares the real cost with **staying on the previous model** for the same steps and tokens.
@@ -69,7 +110,12 @@ This checks cost only, not whether the answers were good enough.
   ([issue 27361](https://github.com/anthropics/claude-code/issues/27361)).
 - The tool assumes every model uses the same number of tokens. Models from Opus 4.7 on can count
   the same text as about 30% more tokens, so comparing them with older models is rough.
-- It checks cost, not quality: it cannot tell whether the cheaper model's answers were good enough.
+- Checking past switches covers cost, not quality. Only `compare` checks the results, and only as
+  well as your tests do.
+- `compare` is harder than normal use, because the models cannot run your tests while working.
+- Tests that need files ignored by Git will fail on the copy.
+- `suggest` knows the type of a task, not how hard it is. It has not yet been tested against simply
+  using one model for everything.
 - Subagents are not included. Fast mode is priced as standard.
 - Subscription plans are not billed per token. There, read the results as relative usage.
 
