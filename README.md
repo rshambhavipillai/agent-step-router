@@ -80,10 +80,46 @@ At small context lengths (< 3k tokens, the dataset median), switching pays
 off after just 1–2 steps. At larger contexts (> 50k tokens), the break-even
 horizon exceeds the longest actual run, so switching never saves money.
 
+### Real model runs
+
+Three 4-bit Qwen2.5-Instruct models answered the same 108 recorded
+BFCL tool-calling steps on Kaggle (Tesla T4 x2). Each answer is compared with the
+tool call the reference agent made. This measures agreement with one reference, not task
+success: a different but valid call counts as wrong.
+
+| Model | Same tool % | Same tool and arguments % | Gap to 14B (points) |
+|-------|-------------|---------------------------|---------------------|
+| 3B | 52.8 [42.1, 62.0] | 45.4 [34.0, 55.2] | -10.2 [-18.4, -2.9] |
+| 7B | 66.7 [54.4, 76.5] | 52.8 [41.5, 64.0] | -2.8 [-12.4, +7.6] |
+| 14B | 68.5 [60.0, 75.2] | 55.6 [45.5, 64.7] | — |
+
+Brackets are 95% bootstrap intervals over scenarios. The router chose the `low` tier for
+every one of these steps, so here it is identical to always using the smallest model.
+
+**Time cost of a switch.** After a switch the new model must read the full context again.
+Slowdown of the next step compared with a warm cache (200 new tokens):
+
+| Context (tokens) | 3B | 7B | 14B |
+|---|---|---|---|
+| 1,000 | 4.7x | 4.8x | 4.7x |
+| 2,000 | 8.3x | 8.6x | 8.4x |
+| 4,000 | 14.7x | 15.6x | 15.3x |
+| 8,000 | 25.4x | 28.3x | 27.0x |
+| 16,000 | 44.3x | 50.3x | 47.3x |
+
+![Extra seconds after a model switch](results/live/live_switch_latency.png)
+
+Absolute times are slow because of the free GPUs; the ratios are the useful part.
+10 steps over 16,000 tokens were skipped for all models.
+Reproduce with `notebooks/kaggle_live_run.ipynb`, then `python scripts/analyze_live.py`.
+
 ## Quick start
 
 ```bash
-pip install -e . && pip install -e ../TwinRouterBench
+git clone https://github.com/rshambhavipillai/agent-step-router
+cd agent-step-router
+git clone --depth 1 https://github.com/CommonstackAI/TwinRouterBench
+pip install -e ./TwinRouterBench && pip install -e .
 python scripts/run_static.py          # static evaluation
 python scripts/generate_chart.py      # main chart
 python scripts/run_live.py --dry-run   # live pipeline (mock tokens)
@@ -98,12 +134,10 @@ pip install -e ".[demo]"
 streamlit run demo/app.py
 ```
 
-### Kaggle (real GPU inference)
+### Real model runs on Kaggle
 
-```bash
-pip install -e ".[kaggle]"
-python scripts/run_live.py             # real model inference on T4
-```
+Import `notebooks/kaggle_live_run.ipynb` into Kaggle, choose GPU T4 x2, turn
+Internet on, then use Save Version > Save & Run All. It took several hours.
 
 ## Limitations
 
@@ -112,6 +146,7 @@ python scripts/run_live.py             # real model inference on T4
 - Mid and mid_high tiers share the same 7B model (3 models for 4 tiers).
 - The router trades trajectory pass rate for cost savings — workload-only
   passes more trajectories but costs more.
+- Real runs cover only tool-calling steps and score agreement with a reference.
 - Evaluated on one dataset; production routing needs domain calibration.
 
 ## References

@@ -1,0 +1,16 @@
+{
+  "quick": false,
+  "finished": "2026-12-25T01:45:16.176819+00:00",
+  "models": {
+    "3B": "unsloth/Qwen2.5-3B-Instruct-bnb-4bit",
+    "7B": "unsloth/Qwen2.5-7B-Instruct-bnb-4bit",
+    "14B": "unsloth/Qwen2.5-14B-Instruct-bnb-4bit"
+  },
+  "gpu": "Tesla T4",
+  "torch": "2.11.0+cu130",
+  "transformers": "5.20.2",
+  "scorable_steps": 118,
+  "compared_steps": 108,
+  "max_prompt_tokens": 16000,
+  "max_new_tokens": 256
+}
