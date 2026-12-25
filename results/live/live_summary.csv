@@ -1,0 +1,4 @@
+model,steps,scenarios,right_tool_%,right_tool_lo,right_tool_hi,right_tool_gap,right_tool_gap_lo,right_tool_gap_hi,exact_call_%,exact_call_lo,exact_call_hi,exact_call_gap,exact_call_gap_lo,exact_call_gap_hi
+3B,108,23,52.8,42.1,62.0,-15.7,-22.8,-8.6,45.4,34.0,55.2,-10.2,-18.4,-2.9
+7B,108,23,66.7,54.4,76.5,-1.9,-12.2,7.9,52.8,41.5,64.0,-2.8,-12.4,7.6
+14B,108,23,68.5,60.0,75.2,0.0,0.0,0.0,55.6,45.5,64.7,0.0,0.0,0.0

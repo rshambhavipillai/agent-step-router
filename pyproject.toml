@@ -43,7 +43,7 @@ pythonpath = ["."]
 target-version = "py311"
 line-length = 100
 src = ["src", "tests", "scripts"]
-extend-exclude = ["TwinRouterBench"]
+extend-exclude = ["TwinRouterBench", "notebooks"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP"]

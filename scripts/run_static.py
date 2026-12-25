@@ -13,6 +13,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from scripts.analyze_live import readme_section
 from src.eval.baselines import BASELINES
 from src.eval.data import (
     TIER_ID_TO_NAME,
@@ -366,10 +367,15 @@ def _write_readme(table_all: pd.DataFrame, table_swe: pd.DataFrame, results_dir:
     lines.append("horizon exceeds the longest actual run, so switching never saves money.")
     lines.append("")
 
+    lines.extend(readme_section())
+
     lines.append("## Quick start")
     lines.append("")
     lines.append("```bash")
-    lines.append("pip install -e . && pip install -e ../TwinRouterBench")
+    lines.append("git clone https://github.com/rshambhavipillai/agent-step-router")
+    lines.append("cd agent-step-router")
+    lines.append("git clone --depth 1 https://github.com/CommonstackAI/TwinRouterBench")
+    lines.append("pip install -e ./TwinRouterBench && pip install -e .")
     lines.append("python scripts/run_static.py          # static evaluation")
     lines.append("python scripts/generate_chart.py      # main chart")
     lines.append("python scripts/run_live.py --dry-run   # live pipeline (mock tokens)")
@@ -384,12 +390,10 @@ def _write_readme(table_all: pd.DataFrame, table_swe: pd.DataFrame, results_dir:
     lines.append("streamlit run demo/app.py")
     lines.append("```")
     lines.append("")
-    lines.append("### Kaggle (real GPU inference)")
+    lines.append("### Real model runs on Kaggle")
     lines.append("")
-    lines.append("```bash")
-    lines.append('pip install -e ".[kaggle]"')
-    lines.append("python scripts/run_live.py             # real model inference on T4")
-    lines.append("```")
+    lines.append("Import `notebooks/kaggle_live_run.ipynb` into Kaggle, choose GPU T4 x2, turn")
+    lines.append("Internet on, then use Save Version > Save & Run All. It took several hours.")
     lines.append("")
     lines.append("## Limitations")
     lines.append("")
@@ -398,6 +402,7 @@ def _write_readme(table_all: pd.DataFrame, table_swe: pd.DataFrame, results_dir:
     lines.append("- Mid and mid_high tiers share the same 7B model (3 models for 4 tiers).")
     lines.append("- The router trades trajectory pass rate for cost savings \u2014 workload-only")
     lines.append("  passes more trajectories but costs more.")
+    lines.append("- Real runs cover only tool-calling steps and score agreement with a reference.")
     lines.append("- Evaluated on one dataset; production routing needs domain calibration.")
     lines.append("")
     lines.append("## References")
