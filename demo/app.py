@@ -23,6 +23,7 @@ RESULTS_DIR = ROOT / "results"
 REPO_URL = "https://github.com/rshambhavipillai/agent-step-router"
 MODELS = ["3B", "7B", "14B"]
 SIZES = {"3B": "Small", "7B": "Medium", "14B": "Large"}
+LABELS = {m: f"{size}: Qwen2.5 {m}" for m, size in SIZES.items()}
 POLICY_NAMES = {
     "always_high": "Always strongest",
     "oracle": "Perfect choices",
@@ -193,7 +194,8 @@ def show_findings() -> None:
     one, two, three = st.columns(3)
     with one.container(border=True, height="stretch"):
         st.metric("The small model is weaker", f"{small:.0f}% vs {large:.0f}%")
-        st.write("How often the small and the large model chose exactly the expected action.")
+        st.write("How often the small (3B) and the large (14B) Qwen2.5 model chose exactly the "
+            "expected action.")
     with two.container(border=True, height="stretch"):
         st.metric("Switching models is slow", f"{slower:.0f}x slower")
         st.write("The first step after a switch, in a conversation of about 3,000 words.")
@@ -226,7 +228,7 @@ def show_step(steps: pd.DataFrame, request: str, example: Example | None = None)
     for col, model in zip(st.columns(3), MODELS, strict=True):
         row = steps.loc[model]
         with col.container(border=True, height="stretch"):
-            st.markdown(f"**{SIZES[model]} model** ({model})")
+            st.markdown(f"**{LABELS[model]}**")
             text = verdict(row["right_tool"], row["exact_call"])
             if row["exact_call"]:
                 st.success(text, icon=":material/check_circle:")
@@ -325,14 +327,13 @@ def show_switching() -> None:
         "thread to a new colleague: they must read all of it before they can reply."
     )
     lat = pd.read_csv(RESULTS_DIR / "live" / "live_switch_latency.csv")
-    left, right = st.columns(2)
-    context = left.select_slider(
+    context = st.select_slider(
         "How long is the conversation?", sorted(lat["context_tokens"].unique()), value=4000,
         format_func=lambda n: f"about {n * 3 // 4:,} words",
     )
-    model = right.segmented_control(
+    model = st.segmented_control(
         "Which model takes over?", MODELS, default="14B", required=True,
-        format_func=lambda m: f"{SIZES[m]} ({m})",
+        format_func=LABELS.get,
     )
     row = lat[(lat["context_tokens"] == context) & (lat["model"] == model)].iloc[0]
     st.metric("After a switch, the next step is", f"{row['times_slower']:.0f}x slower")
@@ -410,7 +411,7 @@ def show_about() -> None:
 #### How I tested it
 1. **Trained a router** to predict, for each step, the cheapest model that is good enough.
 2. **Compared it with simple rules** on 970 labelled steps it had not seen in training.
-3. **Ran three real models** (Qwen2.5 with 3, 7 and 14 billion parameters) on the same recorded
+3. **Ran three real models** (Qwen2.5-3B, 7B and 14B-Instruct) on the same recorded
    steps, on free Kaggle GPUs.
 4. **Timed a model switch** at five conversation lengths.
 

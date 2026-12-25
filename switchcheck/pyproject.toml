@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "switchcheck"
+version = "0.1.0"
+description = "Did switching models in Claude Code save or waste money? Reads local logs only."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+dependencies = []
+
+[project.scripts]
+switchcheck = "switchcheck.cli:main"
+
+[tool.setuptools]
+packages = ["switchcheck"]
+
+[tool.setuptools.package-data]
+switchcheck = ["prices.json", "example.jsonl"]

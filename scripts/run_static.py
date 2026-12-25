@@ -327,6 +327,12 @@ def _readme_intro() -> list[str]:
         "",
         "Savings are estimates from benchmark prices, compared with always using the strongest",
         "model.",
+        "",
+        "## Check your own sessions",
+        "",
+        "[`switchcheck`](switchcheck/) is a small command-line tool that reads your local Claude",
+        "Code logs and shows whether each model switch saved or wasted money. It has no",
+        "dependencies and sends nothing.",
     ]
 
 
