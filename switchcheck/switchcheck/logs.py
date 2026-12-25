@@ -60,7 +60,9 @@ def _time(text: object) -> datetime | None:
 
 
 def _step(record: dict) -> Step | None:
-    message = record.get("message") or {}
+    message = record.get("message")
+    if not isinstance(message, dict):
+        return None
     usage, model = message.get("usage"), message.get("model")
     if not isinstance(usage, dict) or not model or model == "<synthetic>":
         return None

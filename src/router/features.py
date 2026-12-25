@@ -63,7 +63,7 @@ def context_size(messages: list[dict]) -> float:
 
 
 def tool_call_count(messages: list[dict]) -> int:
-    return sum(len(m.get("tool_calls", [])) for m in messages)
+    return sum(len(m.get("tool_calls") or []) for m in messages)
 
 
 def reasoning_depth(messages: list[dict]) -> int:
