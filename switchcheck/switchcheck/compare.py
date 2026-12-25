@@ -71,6 +71,7 @@ class Answer:
     model: str
     cost: float
     hit_limit: bool
+    tokens: int = 0
 
 
 def run_command(command: str | list[str], folder: Path, timeout: float, text: str = "",
@@ -147,12 +148,15 @@ def ask_claude(task: str, model: str, folder: Path, max_cost: float) -> Answer:
     if not program:
         raise CompareError("Claude Code was not found. Check that `claude` works here.")
     command = [
-        program, "-p", "--restricted", "--tools", TOOLS, "--model", model,
+        program, "-p", "--restricted", "--safe-mode", "--strict-mcp-config",
+        "--disable-slash-commands", "--disallowedTools", "mcp__*", "--tools", TOOLS,
+        "--model", model,
         "--permission-mode", "acceptEdits",
         "--permission-prompts", "none", "--output-format", "json", "--no-session-persistence",
         "--max-turns", str(MAX_TURNS), "--max-budget-usd", f"{max_cost:g}",
     ]
     env = {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}
+    env["ENABLE_CLAUDEAI_MCP_SERVERS"] = "false"  # connected apps, such as email
     code, output = run_command(command, folder, MODEL_TIMEOUT, INSTRUCTIONS + task, env)
     if code is None:
         raise CompareError(f"{model} did not finish within {MODEL_TIMEOUT // 60} minutes.")
@@ -166,7 +170,11 @@ def ask_claude(task: str, model: str, folder: Path, max_cost: float) -> Answer:
         raise CompareError(f"Claude Code stopped: {reason}")
     usage = result.get("modelUsage") or {}
     main = max(usage, key=lambda m: usage[m].get("costUSD") or 0) if usage else model
-    return Answer(main, float(result.get("total_cost_usd") or 0), hit_limit)
+    tokens = sum(
+        used.get(kind) or 0 for used in usage.values()
+        for kind in ("inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens")
+    )
+    return Answer(main, float(result.get("total_cost_usd") or 0), hit_limit, tokens)
 
 
 def _last_result(output: str) -> dict | None:
@@ -206,6 +214,7 @@ def compare(root: Path, task: str, test: str, models: Sequence[str], runs: int,
             for model in models:
                 copy = Path(temp) / f"{model}-{number}".replace("/", "-")
                 copy_files(root, files, copy)
+                print(f"  {model}, run {number}: working...", flush=True)
                 started = time.monotonic()
                 try:
                     answer = ask_claude(task, model, copy, max_cost)
@@ -225,7 +234,8 @@ def compare(root: Path, task: str, test: str, models: Sequence[str], runs: int,
                 results.append(run)
                 note = " (reached the limit)" if answer.hit_limit else ""
                 print(f"  {prices.name(run.model)}, run {number}: "
-                      f"{'passed' if passed else 'failed'}{note}, ${run.cost:.2f}, {seconds:.0f} s")
+                      f"{'passed' if passed else 'failed'}{note}, ${run.cost:.2f}, "
+                      f"{seconds:.0f} s, {answer.tokens:,} tokens read")
     return results
 
 

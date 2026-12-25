@@ -76,7 +76,8 @@ First write a test that fails now and should pass when the task is done. Then `c
 1. copies your project to a temporary folder, without files that Git ignores (such as `.env`)
 2. checks that the tests fail before the change, so passing means something
 3. shows the plan and the highest expected cost, and asks before it starts
-4. lets each model edit its own copy, without running commands or searching the web
+4. lets each model edit its own copy, without running commands, searching the web, or using
+   your connected apps, plugins and personal instructions
 5. puts the original test files back, runs your tests, and reports the cost per solved task
 
 Your project is not changed. Your tests do run code written by the models on your computer.

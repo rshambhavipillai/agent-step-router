@@ -127,9 +127,12 @@ def test_ask_claude_reads_the_result(tmp_path: Path, monkeypatch: pytest.MonkeyP
         return ask_claude("Fix it", "sonnet", tmp_path, 0.5)
 
     monkeypatch.setattr(shutil, "which", lambda _: str(script))
-    usage = {HAIKU: {"costUSD": 0.01}, SONNET: {"costUSD": 0.19}}
-    assert answer(modelUsage=usage) == Answer(SONNET, 0.2, False)
-    assert "--restricted" in (tmp_path / "args.txt").read_text()
+    usage = {HAIKU: {"costUSD": 0.01, "inputTokens": 5},
+             SONNET: {"costUSD": 0.19, "cacheReadInputTokens": 100}}
+    assert answer(modelUsage=usage) == Answer(SONNET, 0.2, False, 105)
+    args = (tmp_path / "args.txt").read_text()
+    for flag in ("--restricted", "--safe-mode", "--strict-mcp-config", "--disallowedTools mcp__*"):
+        assert flag in args
     assert (tmp_path / "prompt.txt").read_text().endswith("Task: Fix it")
     assert answer(subtype="error_max_budget_usd", is_error=True).hit_limit
     with pytest.raises(CompareError, match="Not logged in"):
