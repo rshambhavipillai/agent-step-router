@@ -15,6 +15,17 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
 CLASS_WEIGHT = {0: 1, 1: 2, 2: 3, 3: 4}
+# Class weights inflate the probability of high tiers. Policies that read
+# probabilities, rather than the top class, should train without them.
+EQUAL_WEIGHT = {0: 1, 1: 1, 2: 1, 3: 1}
+N_TIERS = 4
+
+
+def _all_tiers(proba: np.ndarray, classes: np.ndarray) -> np.ndarray:
+    """Widen probabilities to one column per tier; tiers unseen in training get 0."""
+    full = np.zeros((len(proba), N_TIERS))
+    full[:, np.asarray(classes, dtype=int)] = proba
+    return full
 
 
 class LogisticRouter:
@@ -42,6 +53,10 @@ class LogisticRouter:
     def predict(self, X: pd.DataFrame) -> np.ndarray:
         return self._pipe.predict(X)
 
+    def predict_proba(self, X: pd.DataFrame) -> np.ndarray:
+        """Return one probability per tier, shape (n_steps, 4)."""
+        return _all_tiers(self._pipe.predict_proba(X), self._pipe.classes_)
+
 
 class LGBMRouter:
     """LightGBM classifier with shallow trees (5 features, 970 rows)."""
@@ -67,3 +82,7 @@ class LGBMRouter:
 
     def predict(self, X: pd.DataFrame) -> np.ndarray:
         return self._model.predict(X)
+
+    def predict_proba(self, X: pd.DataFrame) -> np.ndarray:
+        """Return one probability per tier, shape (n_steps, 4)."""
+        return _all_tiers(self._model.predict_proba(X), self._model.classes_)

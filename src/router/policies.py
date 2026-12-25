@@ -3,6 +3,7 @@
 RouterPolicy wraps a trained classifier and feature extraction into one predict call.
 ShuffledControl breaks the step-prediction correspondence to prove the router
 actually reads each step (RouteMatrix finding from CLAUDE.md).
+cheapest_confident_tier moves a step to a stronger tier when the model is unsure.
 SwitchingAwarePolicy suppresses tier switches that cost more than they save.
 """
 
@@ -30,6 +31,17 @@ class RouterPolicy:
     def predict(self, df: pd.DataFrame) -> np.ndarray:
         X = extract_features(df)
         return self._model.predict(X)
+
+
+def cheapest_confident_tier(proba: np.ndarray, confidence: float) -> np.ndarray:
+    """Pick the cheapest tier that is strong enough with at least this confidence.
+
+    A tier is strong enough when the needed tier is not above it, so its chance is
+    P(needed tier <= tier). A doubtful step moves up; ``high`` always qualifies.
+    """
+    strong_enough = np.cumsum(proba, axis=1) >= confidence
+    strong_enough[:, -1] = True
+    return strong_enough.argmax(axis=1)
 
 
 def shuffled_control(

@@ -8,22 +8,44 @@ Everything shown is read from results/. No model is called while the app runs.
 from __future__ import annotations
 
 import json
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 import pandas as pd
 
-RESULTS_DIR = Path(__file__).resolve().parent.parent / "results"
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from src.router.features import output_format, reasoning_depth  # noqa: E402
+
+RESULTS_DIR = ROOT / "results"
 REPO_URL = "https://github.com/rshambhavipillai/agent-step-router"
 MODELS = ["3B", "7B", "14B"]
 SIZES = {"3B": "Small", "7B": "Medium", "14B": "Large"}
 POLICY_NAMES = {
     "always_high": "Always strongest",
     "oracle": "Perfect choices",
+    "lgbm_careful": "My improved router",
     "workload_only": "Simple rule",
     "random": "Random",
-    "lgbm": "My router",
+    "lgbm": "My first router",
     "always_low": "Always cheapest",
+}
+ASSISTANTS = {
+    "tools": "Tool assistant", "meetings": "Meeting assistant", "coding": "Coding agent",
+}
+STAGES = {"start": "First step", "middle": "Steps 2 to 5", "late": "Step 6 or later"}
+ROUTES = {
+    "low": ("Small model", "The router is confident that the cheapest model is enough."),
+    "mid": ("Medium model", "The router doubts the smallest model, so it goes one level up."),
+    "mid_high": ("Medium-large model", "The router doubts the smaller models, so it goes up."),
+    "high": ("Large model", "The router thinks only the strongest model is safe here."),
+}
+STARTER_TEXT = {
+    "tools": "Cancel my flight and email me the receipt.",
+    "meetings": "Summarise what the team decided about the budget.",
+    "coding": "Fix the date error on the login page.",
 }
 
 
@@ -132,14 +154,24 @@ def format_reference(ref: list) -> str:
 
 def load_policies(path: Path | None = None, subset: str = "all") -> pd.DataFrame:
     """Router and baseline results, in percent, with readable policy names."""
-    df = pd.read_csv(path or RESULTS_DIR / "router_table.csv")
+    df = pd.read_csv(path or RESULTS_DIR / "confidence_table.csv")
     df = df[(df["subset"] == subset) & df["policy"].isin(POLICY_NAMES)]
     table = pd.DataFrame({
         "Approach": df["policy"].map(POLICY_NAMES),
-        "Tasks passed (%)": (df["traj_pass_rate"] * 100).round(1),
-        "Cost saved (%)": df["savings_aware_%"].round(1),
+        "Tasks passed (%)": df["tasks_passed_%"].round(1),
+        "Cost saved (%)": df["cost_saved_%"].round(1),
     })
     return table.sort_values("Tasks passed (%)", ascending=False, ignore_index=True)
+
+
+def route(text: str, assistant: str, stage: str, path: Path | None = None) -> pd.Series:
+    """Look up the careful router's saved decision for a typical step plus this text."""
+    grid = pd.read_csv(path or RESULTS_DIR / "playground.csv")
+    grid = grid[(grid["assistant"] == assistant) & (grid["stage"] == stage)]
+    message = [{"role": "user", "content": text}]
+    words = min(reasoning_depth(message), grid["extra_words"].max())
+    has_code = output_format(message, None)
+    return grid[(grid["extra_words"] == words) & (grid["has_code"] == has_code)].iloc[0]
 
 
 # ---------------------------------------------------------------------------
@@ -167,11 +199,14 @@ def show_findings() -> None:
         st.write("The first step after a switch, in a conversation of about 3,000 words.")
     with three.container(border=True, height="stretch"):
         st.metric(
-            "A simple rule beat my router",
-            f"{policies[POLICY_NAMES['workload_only']]:.0f}% vs "
-            f"{policies[POLICY_NAMES['lgbm']]:.0f}%",
+            "I improved my router",
+            f"{policies[POLICY_NAMES['lgbm']]:.0f}% → "
+            f"{policies[POLICY_NAMES['lgbm_careful']]:.0f}%",
         )
-        st.write("Tasks passed by a one-line rule and by the router I trained.")
+        st.write(
+            f"Tasks passed. A simple rule gets {policies[POLICY_NAMES['workload_only']]:.0f}%, "
+            "so they are about equal."
+        )
 
 
 def show_step(steps: pd.DataFrame, request: str, example: Example | None = None) -> None:
@@ -234,8 +269,54 @@ def show_examples() -> None:
     )
 
 
+def show_playground() -> None:
+    """Tab 2: the visitor writes a request and sees the router's saved decision."""
+    import streamlit as st
+
+    st.markdown("#### Which model would my router pick?")
+    assistant = st.segmented_control(
+        "Who gets the request?", list(ASSISTANTS), default="tools", required=True,
+        format_func=ASSISTANTS.get, key="assistant",
+    )
+    seen = pd.read_csv(RESULTS_DIR / "playground.csv").query("assistant == @assistant")
+    stages = [s for s in STAGES if s in set(seen["stage"])]
+    stage = st.segmented_control(
+        "How far along is the job?", stages, default=stages[0], required=True,
+        format_func=STAGES.get, key=f"stage_{assistant}",
+    )
+    text = st.text_area(
+        "Your request", STARTER_TEXT[assistant], max_chars=600, key=f"text_{assistant}",
+        help="Nothing you type is stored or sent to an AI model.",
+    )
+    row = route(text, assistant, stage)
+    name, reason = ROUTES[row["tier"]]
+    with st.container(border=True):
+        st.metric("The router picks", name)
+        st.write(reason)
+        st.caption(
+            f"Chance that the small model is enough: {row['small_is_enough_%']:.0f}%. "
+            f"The router wants at least {row['confidence_needed_%']:.0f}%."
+        )
+    st.markdown("**What the router looked at**")
+    one, two, three = st.columns(3)
+    one.metric("Conversation length", f"{row['characters']:,}", help="In characters")
+    two.metric("Task words", f"{row['reasoning_depth']:.0f}",
+               help="Words such as fix, test, error, code and explain")
+    three.metric("Tools used so far", f"{row['tool_call_count']:.0f}")
+    st.info(
+        "**The router does not understand your request.** It only reads simple clues like these. "
+        "The kind of assistant matters far more than your words, which is why a simple rule does "
+        "about as well.", icon=":material/lightbulb:",
+    )
+    st.caption(
+        "Your text is added to a typical benchmark conversation of that kind (median values). "
+        f"Your message added {row['extra_words']:.0f} task words. Decisions were calculated in "
+        "advance by the improved router, trained on all 970 steps."
+    )
+
+
 def show_switching() -> None:
-    """Tab 2: measured time to read the conversation again after a model switch."""
+    """Tab 3: measured time to read the conversation again after a model switch."""
     import streamlit as st
 
     st.markdown("#### Why not just switch to a cheaper model whenever a step looks easy?")
@@ -274,18 +355,29 @@ def show_switching() -> None:
 
 
 def show_router() -> None:
-    """Tab 3: the router against simple baselines on the labelled benchmark."""
+    """Tab 4: the routers against simple baselines on the labelled benchmark."""
     import streamlit as st
 
     st.markdown("#### Did my router choose well?")
+    coding = load_policies(subset="swebench").set_index("Approach")["Tasks passed (%)"]
     df = load_policies()
     by_name = df.set_index("Approach")
-    rule, router = by_name.loc[POLICY_NAMES["workload_only"]], by_name.loc[POLICY_NAMES["lgbm"]]
-    st.write(
-        f"It saved a lot, but a simpler rule did better. The rule passed "
-        f"**{rule.iloc[0]:.0f}%** of tasks and saved {rule.iloc[1]:.0f}% of the cost. My router "
-        f"passed **{router.iloc[0]:.0f}%** and saved {router.iloc[1]:.0f}%. "
-        "The rule sends each task type to one fixed model."
+    rule, first, improved = (
+        by_name.loc[POLICY_NAMES[p]] for p in ("workload_only", "lgbm", "lgbm_careful")
+    )
+    st.markdown(
+        f"""
+- **Problem:** my first router passed {first.iloc[0]:.0f}% of tasks, but only
+  {coding[POLICY_NAMES["lgbm"]]:.0f}% of coding tasks. One step sent to a weak model fails the
+  whole task.
+- **Fix:** when the router is unsure, it now picks a stronger model.
+- **Result:** it passes **{improved.iloc[0]:.0f}%** overall and
+  {coding[POLICY_NAMES["lgbm_careful"]]:.0f}% of coding tasks. It saves
+  {improved.iloc[1]:.0f}% of the cost, down from {first.iloc[1]:.0f}%.
+
+A simple rule that sends each task type to one fixed model passes **{rule.iloc[0]:.0f}%** and
+saves {rule.iloc[1]:.0f}%. The difference is within the margin of error, so I call it a tie.
+"""
     )
     percent = {"min_value": 0, "max_value": 100, "format": "%.0f%%"}
     st.dataframe(
@@ -302,13 +394,15 @@ def show_router() -> None:
     st.caption(
         "*Perfect choices* means always picking the cheapest model that works, which no real "
         "router can know in advance. "
-        "970 labelled steps from TwinRouterBench, 5-fold cross-validation grouped by task. Savings "
-        "are estimates from the benchmark's prices, compared with always using the strongest model."
+        "970 labelled steps from TwinRouterBench, 5-fold cross-validation grouped by task, "
+        "repeated with five random splits. The rule is told the task type; my router is not. "
+        "Savings are estimates from the benchmark's prices, compared with always using "
+        "the strongest model."
     )
 
 
 def show_about() -> None:
-    """Tab 4: method, vocabulary and limits."""
+    """Tab 5: method, vocabulary and limits."""
     import streamlit as st
 
     st.markdown(
@@ -351,11 +445,14 @@ def run_app() -> None:
         f"find out and tested it with real models. [View the code]({REPO_URL})"
     )
     show_findings()
-    examples, switching, router, about = st.tabs(
-        ["See examples", "Cost of switching", "Router vs simple rule", "How it works"]
+    examples, playground, switching, router, about = st.tabs(
+        ["See examples", "Try the router", "Cost of switching", "Router vs simple rule",
+         "How it works"]
     )
     with examples:
         show_examples()
+    with playground:
+        show_playground()
     with switching:
         show_switching()
     with router:
