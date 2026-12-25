@@ -1,4 +1,4 @@
-"""Command line: switchcheck [FILE] [--all] [--example] [--prices FILE]."""
+"""Command line: check past switches, or run `compare` and `suggest`."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 
+from switchcheck import compare, suggest
 from switchcheck.judge import Prices, Switch, judge, whole_session_cost
 from switchcheck.logs import Session, Step, find_sessions, projects_dir, read_session
 
@@ -136,10 +137,17 @@ def all_report(paths: list[Path], prices: Prices) -> str:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["compare"]:
+        return compare.main(argv[1:])
+    if argv[:1] == ["suggest"]:
+        return suggest.main(argv[1:])
     parser = argparse.ArgumentParser(
         prog="switchcheck",
         description="Did switching models in Claude Code save or waste money? "
         "Reads logs on this computer and sends nothing.",
+        epilog='More commands: switchcheck compare "task" --test "pytest" | '
+        'switchcheck suggest "task"',
     )
     parser.add_argument("file", nargs="?", type=Path, help="session log (default: the newest)")
     parser.add_argument("--all", action="store_true", help="list every session with a switch")
