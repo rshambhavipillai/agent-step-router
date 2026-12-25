@@ -7,9 +7,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from switchcheck.cli import EXAMPLE, main
-from switchcheck.judge import Prices, if_stayed, judge
-from switchcheck.logs import Step, find_sessions, read_session
+from switchcheck.cli import EXAMPLE, main, session_report
+from switchcheck.judge import Prices, cache_lost, if_stayed, judge, whole_session_cost
+from switchcheck.logs import Session, Step, find_sessions, read_session
 
 OPUS, HAIKU, SONNET = "claude-opus-5-6", "claude-haiku-5-5", "claude-sonnet-5-6"
 START = datetime(2026, 12, 1, tzinfo=UTC)
@@ -79,6 +79,22 @@ def test_staying_does_not_help_when_cache_expired_or_history_shrank() -> None:
     late, short = _step(SONNET, 6, 0, 51_000), _step(SONNET, 1, 0, 20_000)
     assert if_stayed(before, late) == late
     assert if_stayed(before, short) == short
+    assert (cache_lost(before, late), cache_lost(before, short)) == ("expired", "shortened")
+    (switch,) = judge([before, late], Prices())
+    assert switch.reloaded_tokens == 0 and switch.cache_lost == "expired"
+
+
+def test_report_explains_an_expired_cache(tmp_path: Path) -> None:
+    steps = [_step(OPUS, 0, 0, 50_000), _step(HAIKU, 90, 0, 51_000)]
+    report = session_report(Session(tmp_path / "s.jsonl", steps, 0), Prices())
+    assert "Switch 1: after a long break" in report
+
+
+def test_whole_session_on_one_model_keeps_its_cache() -> None:
+    steps = [_step(OPUS, 0, 0, 100_000), _step(SONNET, 1, 0, 101_000)]
+    expected = (100_000 * 5 + 100 * 20 + 100_000 * 0.2 + 1_000 * 5 + 100 * 20) / 1e6
+    assert whole_session_cost(steps, OPUS, Prices()) == pytest.approx(expected)
+    assert whole_session_cost(steps, "new-model", Prices()) is None
 
 
 def test_unknown_price_is_reported_not_guessed(

@@ -31,6 +31,7 @@ class Switch:
     cheaper_model: bool | None
     saved: float | None
     reloaded_tokens: int
+    cache_lost: str | None = None
 
 
 class Prices:
@@ -40,6 +41,7 @@ class Prices:
         data = json.loads(path.read_text(encoding="utf-8"))
         self.checked = data.get("checked", "unknown date")
         self._models = data["models"]
+        self.compare: list[str] = data.get("compare", [])
 
     def find(self, model: str) -> dict | None:
         """Match the exact id, ignoring a date or context-window ending."""
@@ -65,12 +67,19 @@ class Prices:
         ) / 1_000_000
 
 
+def cache_lost(before: Step, step: Step) -> str | None:
+    """Why the old model would have had to read everything again too, if it would."""
+    lifetime = timedelta(hours=1) if before.write_1h or step.write_1h else timedelta(minutes=5)
+    if before.time and step.time and step.time - before.time > lifetime:
+        return "expired"
+    if step.cached < before.cached:  # the conversation was compacted or cleared
+        return "shortened"
+    return None
+
+
 def if_stayed(before: Step, step: Step) -> Step:
     """The same step as if the model had not changed, so its cache was still warm."""
-    lifetime = timedelta(hours=1) if before.write_1h or step.write_1h else timedelta(minutes=5)
-    expired = before.time and step.time and step.time - before.time > lifetime
-    shortened = step.cached < before.cached  # the conversation was compacted or cleared
-    if expired or shortened:
+    if cache_lost(before, step):
         return step
     read = max(step.read, before.cached)
     new = step.cached - read
@@ -112,6 +121,18 @@ def judge(steps: list[Step], prices: Prices) -> list[Switch]:
             reloaded_tokens=sum(
                 s.read - real.read for s, real in zip(stayed, steps[first:end + 1], strict=True)
             ),
+            cache_lost=cache_lost(steps[first - 1], steps[first]),
         ))
         i += 2 if returned else 1
     return switches
+
+
+def whole_session_cost(steps: list[Step], model: str, prices: Prices) -> float | None:
+    """Cost of the session if one model had done every step with the same tokens."""
+    if prices.find(model) is None:
+        return None
+    total = 0.0
+    for i, step in enumerate(steps):
+        switched = i > 0 and step.model != steps[i - 1].model
+        total += prices.cost(if_stayed(steps[i - 1], step) if switched else step, model)
+    return total

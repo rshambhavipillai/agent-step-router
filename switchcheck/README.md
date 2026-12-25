@@ -43,13 +43,21 @@ Switch  Models                          Steps  Re-read tokens  Result
 
 Moving to a cheaper model wasted $0.14 in total (1 of 3 paid off).
 
-Estimates, compared with staying on the previous model for the same steps.
+Whole session on one model  Cost
+What you used               $1.65
+Only Opus 5.6               $1.51
+Only Sonnet 5.6             $0.76
+Only Haiku 5.5              $0.05
+
+Estimates that assume every model uses the same number of tokens. Models from
+Opus 4.7 on can count the same text as about 30% more tokens than older ones.
 Prices checked 2026-12-25. Logs can miss some output tokens.
 This checks cost only, not whether the answers were good enough.
 ```
 
 ## How it decides
 
+- "Whole session on one model" shows what the session would have cost without any switch.
 - It compares the real cost with **staying on the previous model** for the same steps and tokens.
 - Going to another model and back counts as one trip, including the cost of coming back.
 - If the cache had expired anyway, or the conversation was shortened, the switch is not blamed.
@@ -59,7 +67,8 @@ This checks cost only, not whether the answers were good enough.
 
 - Results are estimates. Claude Code logs can record too few output tokens
   ([issue 27361](https://github.com/anthropics/claude-code/issues/27361)).
-- Another model might have written more or fewer tokens. The tool assumes the same number.
+- The tool assumes every model uses the same number of tokens. Models from Opus 4.7 on can count
+  the same text as about 30% more tokens, so comparing them with older models is rough.
 - It checks cost, not quality: it cannot tell whether the cheaper model's answers were good enough.
 - Subagents are not included. Fast mode is priced as standard.
 - Subscription plans are not billed per token. There, read the results as relative usage.

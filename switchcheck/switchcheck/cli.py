@@ -4,14 +4,19 @@ from __future__ import annotations
 
 import argparse
 import sys
+from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 
-from switchcheck.judge import Prices, Switch, judge
-from switchcheck.logs import Session, find_sessions, projects_dir, read_session
+from switchcheck.judge import Prices, Switch, judge, whole_session_cost
+from switchcheck.logs import Session, Step, find_sessions, projects_dir, read_session
 
 EXAMPLE = Path(__file__).with_name("example.jsonl")
 UNKNOWN = "price unknown"
+WHY_LOST = {
+    "expired": "after a long break the saved conversation had expired",
+    "shortened": "the conversation had been shortened",
+}
 
 
 def money(value: float | None) -> str:
@@ -63,16 +68,36 @@ def session_report(session: Session, prices: Prices) -> str:
             span = str(s.first_step)
             span += f"-{s.last_step}" if s.last_step > s.first_step else ""
             rows.append((str(n), path, span, f"{s.reloaded_tokens:,}", verdict(s)))
-        parts += [table(rows), summary(switches)]
+        parts.append(table(rows))
+        parts += [
+            f"Switch {n}: {WHY_LOST[s.cache_lost]}, so any model\n"
+            "had to read it again. The switch itself added no re-reading."
+            for n, s in enumerate(switches, start=1) if s.cache_lost
+        ]
+        parts.append(summary(switches))
+    parts.append(comparison(steps, prices))
 
     parts.append(
-        f"Estimates, compared with staying on the previous model for the same steps.\n"
+        "Estimates that assume every model uses the same number of tokens. Models from\n"
+        "Opus 4.7 on can count the same text as about 30% more tokens than older ones.\n"
         f"Prices checked {prices.checked}. Logs can miss some output tokens.\n"
         "This checks cost only, not whether the answers were good enough."
     )
     if session.fast_steps:
         parts.append(f"{session.fast_steps} steps used fast mode, but are priced as standard.")
     return "\n\n".join(parts)
+
+
+def comparison(steps: list[Step], prices: Prices) -> str:
+    """The whole session priced on one model at a time."""
+    actual = [prices.cost(s) for s in steps]
+    known = None not in actual
+    rows = [("Whole session on one model", "Cost")]
+    rows.append(("What you used", money(sum(actual) if known else None)))
+    main_model = Counter(s.model for s in steps).most_common(1)[0][0]
+    for model in dict.fromkeys([main_model, *prices.compare]):
+        rows.append((f"Only {prices.name(model)}", money(whole_session_cost(steps, model, prices))))
+    return table(rows)
 
 
 def summary(switches: list[Switch]) -> str:

@@ -2,6 +2,7 @@
   "source": "https://platform.claude.com/docs/en/about-claude/pricing",
   "checked": "2026-12-25",
   "unit": "USD per 1 million tokens",
+  "compare": ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"],
   "models": {
     "claude-fable-5-2": {
       "name": "Fable 5.2",
