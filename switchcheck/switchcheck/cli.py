@@ -124,7 +124,12 @@ def all_report(paths: list[Path], prices: Prices) -> str:
             continue
         down = [s.saved for s in switches if s.cheaper_model and s.saved is not None]
         total = sum(down)
-        result = f"{'saved' if total >= 0 else 'wasted'} {money(abs(total))}" if down else "none"
+        if down:
+            result = f"{'saved' if total >= 0 else 'wasted'} {money(abs(total))}"
+        elif any(s.saved is None for s in switches):
+            result = UNKNOWN
+        else:
+            result = "none"
         time = session.steps[0].time
         rows.append((
             time.date().isoformat() if time else "?", str(len(session.steps)),

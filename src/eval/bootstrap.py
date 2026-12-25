@@ -41,8 +41,8 @@ def bootstrap_metric(
     n_traj = len(unique_keys)
 
     key_to_rows: dict[str, list[int]] = {}
-    for idx, k in zip(df.index, keys):
-        key_to_rows.setdefault(k, []).append(idx)
+    for pos, k in enumerate(keys):
+        key_to_rows.setdefault(k, []).append(pos)
 
     rng = np.random.default_rng(seed)
     boot_values = np.empty(n_boot)
@@ -52,7 +52,7 @@ def bootstrap_metric(
         row_indices = []
         for k in sampled_keys:
             row_indices.extend(key_to_rows[k])
-        boot_df = df.loc[row_indices].copy()
+        boot_df = df.iloc[row_indices].copy()
         boot_df = boot_df.reset_index(drop=True)
         boot_values[b] = metric_fn(boot_df)
 

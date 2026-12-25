@@ -13,7 +13,10 @@ from pathlib import Path
 TASK_TYPES: dict[str, str] = {
     "tests": r"\b(add|write|create|improve|missing)\b.*\btests?\b",
     "docs": r"\b(readme|docs?|documentation|docstrings?|comments?|typos?)\b",
-    "bug fix": r"\b(fix|bugs?|errors?|broken|crash(es)?|fails?|failing|wrong|incorrect)\b",
+    "bug fix": (
+        r"\b(fix|bugs?|errors?|broken|crash(es)?|fails?|failing|wrong|incorrect)\b"
+        r"|\b(not|stopped|no longer) work(s|ing)?\b|n't work(s|ing)?\b"
+    ),
     "refactor": r"\b(refactor|clean ?up|simplify|rename|restructure|reorgani[sz]e|split)\b",
     "feature": r"\b(add|build|create|implement|support|make|write|new)\b",
     "question": r"^(what|why|how|where|when|which|who|explain|describe|does|do|is|are|can)\b",

@@ -22,7 +22,7 @@ dev = [
     "ruff>=0.4",
 ]
 demo = [
-    "streamlit>=1.50",
+    "streamlit>=1.56",
 ]
 kaggle = [
     "torch>=2.0",
