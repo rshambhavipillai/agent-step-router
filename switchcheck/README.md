@@ -1,0 +1,79 @@
+# switchcheck
+
+**You switched models in Claude Code. Did it save money or waste it?**
+
+A new model has not cached your conversation, so it must read all of it again. For a short
+trip to a cheaper model, that can cost more than it saves. `switchcheck` reads the logs that
+Claude Code keeps on your computer and checks each switch.
+
+It has no dependencies, needs no API key and sends nothing. It reads model names, token
+counts and times, and never shows your messages.
+
+## Install
+
+```bash
+pip install "git+https://github.com/rshambhavipillai/agent-step-router#subdirectory=switchcheck"
+```
+
+## Use
+
+```bash
+switchcheck                 # your newest session
+switchcheck --all           # every session that contains a switch
+switchcheck path/to/session.jsonl
+switchcheck --example       # try it without any logs
+```
+
+Example output (made-up session):
+
+```
+Example session with made-up token counts
+
+Session example: 28 steps
+
+Model       Steps  Cost
+Opus 5.6    17     $1.19
+Sonnet 5.6  9      $0.44
+Haiku 5.5   2      $0.02
+
+Switch  Models                          Steps  Re-read tokens  Result
+1       Opus 5.6 -> Sonnet 5.6 -> back  9      44,388          wasted $0.16
+2       Opus 5.6 -> Sonnet 5.6 -> back  14-21  35,542          wasted $0.02
+3       Opus 5.6 -> Haiku 5.5 -> back   25-26  91,725          saved $0.04
+
+Moving to a cheaper model wasted $0.14 in total (1 of 3 paid off).
+
+Whole session on one model  Cost
+What you used               $1.65
+Only Opus 5.6               $1.51
+Only Sonnet 5.6             $0.76
+Only Haiku 5.5              $0.05
+
+Estimates that assume every model uses the same number of tokens. Models from
+Opus 4.7 on can count the same text as about 30% more tokens than older ones.
+Prices checked 2026-12-25. Logs can miss some output tokens.
+This checks cost only, not whether the answers were good enough.
+```
+
+## How it decides
+
+- "Whole session on one model" shows what the session would have cost without any switch.
+- It compares the real cost with **staying on the previous model** for the same steps and tokens.
+- Going to another model and back counts as one trip, including the cost of coming back.
+- If the cache had expired anyway, or the conversation was shortened, the switch is not blamed.
+- "Wasted" is used only for moves to a cheaper model. Moving to a stronger one shows "extra cost".
+
+## Limits
+
+- Results are estimates. Claude Code logs can record too few output tokens
+  ([issue 27361](https://github.com/anthropics/claude-code/issues/27361)).
+- The tool assumes every model uses the same number of tokens. Models from Opus 4.7 on can count
+  the same text as about 30% more tokens, so comparing them with older models is rough.
+- It checks cost, not quality: it cannot tell whether the cheaper model's answers were good enough.
+- Subagents are not included. Fast mode is priced as standard.
+- Subscription plans are not billed per token. There, read the results as relative usage.
+
+Prices are in `switchcheck/prices.json`, copied from the
+[official price list](https://platform.claude.com/docs/en/about-claude/pricing). To change them,
+edit a copy and use `switchcheck --prices my_prices.json`. A model without a price is shown as
+"price unknown".

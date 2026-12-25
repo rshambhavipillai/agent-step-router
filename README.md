@@ -20,6 +20,12 @@ with simple rules, and runs three real models to measure what switching costs.
 Savings are estimates from benchmark prices, compared with always using the strongest
 model.
 
+## Check your own sessions
+
+[`switchcheck`](switchcheck/) is a small command-line tool that reads your local Claude
+Code logs and shows whether each model switch saved or wasted money. It has no
+dependencies and sends nothing.
+
 ## How it works
 
 A LightGBM classifier reads five simple clues from the messages (length, tool calls,
