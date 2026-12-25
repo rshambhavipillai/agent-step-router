@@ -3,6 +3,8 @@
 An open-source router that picks the cheapest model tier able to handle each step
 of an LLM agent's task, and avoids model switches that cost more than they save.
 
+**[Try the live demo](https://agent-step-router.streamlit.app/)**
+
 ## Problem
 
 LLM agents break tasks into multi-step tool-calling sequences. Each step has

@@ -8,6 +8,7 @@ Everything shown is read from results/. No model is called while the app runs.
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from pathlib import Path
 
 import pandas as pd
@@ -15,16 +16,82 @@ import pandas as pd
 RESULTS_DIR = Path(__file__).resolve().parent.parent / "results"
 REPO_URL = "https://github.com/rshambhavipillai/agent-step-router"
 MODELS = ["3B", "7B", "14B"]
+SIZES = {"3B": "Small", "7B": "Medium", "14B": "Large"}
 POLICY_NAMES = {
-    "always_high": "Always strongest tier",
-    "always_low": "Always cheapest tier",
-    "random": "Random tier",
-    "workload_only": "Task type only",
-    "oracle": "Oracle (best possible)",
-    "lgbm": "Router (LightGBM)",
-    "lgbm_shuffled": "Router, choices shuffled",
-    "lgbm_switch_h5": "Router, switching-aware",
+    "always_high": "Always strongest",
+    "oracle": "Perfect choices",
+    "workload_only": "Simple rule",
+    "random": "Random",
+    "lgbm": "My router",
+    "always_low": "Always cheapest",
 }
+
+
+@dataclass(frozen=True)
+class Example:
+    """A step worth showing, with a hand-written summary of each model's saved answer."""
+
+    title: str
+    task: str
+    step: int
+    expected: str
+    takeaway: str
+    summaries: dict[str, str]
+
+
+EXAMPLES = [
+    Example(
+        "Buy shares", "multi_turn_base_110", 2,
+        "Look up Apple's current share price before placing the order.",
+        "The smaller models invented a price. The large one checked first.",
+        {
+            "3B": "Placed the order straight away, at a made-up price of $150.50.",
+            "7B": "Placed the order straight away, at a made-up price of $182.50.",
+            "14B": "Looked up the current price first.",
+        },
+    ),
+    Example(
+        "Cancel a trip", "multi_turn_base_183", 5,
+        "Cancel the booking, using the booking number from earlier.",
+        "All three got it right, so the small model was enough here. "
+        "This is the kind of step a router should send to a cheap model.",
+        {
+            "3B": "Cancelled the right booking.",
+            "7B": "Cancelled the right booking.",
+            "14B": "Cancelled the right booking.",
+        },
+    ),
+    Example(
+        "Report a problem", "multi_turn_base_55", 3,
+        "Create the ticket with the given title and text, at the highest priority (5).",
+        "One wrong number matters: the small model gave an urgent ticket the lowest priority.",
+        {
+            "3B": "Created the ticket, but with priority 1, the lowest.",
+            "7B": "Used the right priority, but rewrote the title and the text.",
+            "14B": "Created the ticket exactly as asked.",
+        },
+    ),
+    Example(
+        "Compare two files", "multi_turn_long_context_2", 3,
+        "Run a comparison of the two files.",
+        "The small model made up the contents of a file instead of opening it.",
+        {
+            "3B": "Invented what the file might say and started writing that down.",
+            "7B": "Opened only the first file.",
+            "14B": "Compared the two files.",
+        },
+    ),
+    Example(
+        "Count words", "multi_turn_base_15", 4,
+        "Count the lines, the words and the characters, one count at a time.",
+        "Bigger is not always better: only the medium model got this one right.",
+        {
+            "3B": "Counted only the lines.",
+            "7B": "Ran all three counts.",
+            "14B": "Asked for all three at once, which this tool does not support.",
+        },
+    ),
+]
 
 # ---------------------------------------------------------------------------
 # Data loading (testable without Streamlit)
@@ -39,26 +106,20 @@ def load_live_steps(path: Path | None = None) -> pd.DataFrame:
     return df[df["status"] == "ok"].reset_index(drop=True)
 
 
-def disagreements(steps: pd.DataFrame) -> pd.DataFrame:
-    """Keep only the steps where some models matched the reference and others did not."""
-    distinct = steps.groupby(["task", "step"])["exact_call"].transform("nunique")
-    return steps[distinct > 1]
-
-
-def first_example(steps: pd.DataFrame) -> tuple[str, int]:
-    """First step that 14B matched and 3B missed, so the demo opens on a clear case."""
-    wide = steps.pivot(index=["task", "step"], columns="model", values="exact_call").astype(bool)
-    clear = wide[wide["14B"] & ~wide["3B"]]
-    return (clear if len(clear) else wide).index[0]
+def load_requests(path: Path | None = None) -> dict[tuple[str, int], str]:
+    """Return what the user asked for at each step."""
+    path = path or RESULTS_DIR / "live" / "live_requests.json"
+    rows = json.loads(path.read_text(encoding="utf-8"))
+    return {(r["task"], r["step"]): r["request"] for r in rows}
 
 
 def verdict(right_tool: bool, exact_call: bool) -> str:
     """Describe how an answer compares with the reference call."""
     if exact_call:
-        return "Same tool, same arguments"
+        return "Matched the expected action"
     if right_tool:
-        return "Same tool, different arguments"
-    return "Different tool or no valid call"
+        return "Right tool, different details"
+    return "Different action"
 
 
 def format_reference(ref: list) -> str:
@@ -73,11 +134,12 @@ def load_policies(path: Path | None = None, subset: str = "all") -> pd.DataFrame
     """Router and baseline results, in percent, with readable policy names."""
     df = pd.read_csv(path or RESULTS_DIR / "router_table.csv")
     df = df[(df["subset"] == subset) & df["policy"].isin(POLICY_NAMES)]
-    return pd.DataFrame({
-        "Policy": df["policy"].map(POLICY_NAMES),
-        "Tasks fully passed (%)": (df["traj_pass_rate"] * 100).round(1),
+    table = pd.DataFrame({
+        "Approach": df["policy"].map(POLICY_NAMES),
+        "Tasks passed (%)": (df["traj_pass_rate"] * 100).round(1),
         "Cost saved (%)": df["savings_aware_%"].round(1),
-    }).reset_index(drop=True)
+    })
+    return table.sort_values("Tasks passed (%)", ascending=False, ignore_index=True)
 
 
 # ---------------------------------------------------------------------------
@@ -85,71 +147,129 @@ def load_policies(path: Path | None = None, subset: str = "all") -> pd.DataFrame
 # ---------------------------------------------------------------------------
 
 
-def show_models() -> None:
-    """Tab 1: the three models' real answers, side by side."""
+def show_findings() -> None:
+    """The three results, readable without any background."""
     import streamlit as st
 
-    st.subheader("Is a small model good enough for tool calls?")
     summary = pd.read_csv(RESULTS_DIR / "live" / "live_summary.csv").set_index("model")
-    st.write(
-        f"Three Qwen2.5 models answered the same {summary['steps'].iloc[0]} recorded agent steps. "
-        "This is how often each made exactly the same tool call as the reference agent."
-    )
-    for col, model in zip(st.columns(3), MODELS, strict=True):
-        row = summary.loc[model]
-        col.metric(f"{model} model", f"{row['exact_call_%']:.1f}%")
-        col.caption(f"95% interval: {row['exact_call_lo']:.0f}\u2013{row['exact_call_hi']:.0f}%")
-    st.caption(
-        "This is agreement with one reference, not task success. "
-        "A different but valid call counts as a mismatch."
-    )
+    lat = pd.read_csv(RESULTS_DIR / "live" / "live_switch_latency.csv")
+    slower = lat[(lat["model"] == "14B") & (lat["context_tokens"] == 4000)]["times_slower"].iloc[0]
+    policies = load_policies().set_index("Approach")["Tasks passed (%)"]
+    small, large = summary.loc["3B", "exact_call_%"], summary.loc["14B", "exact_call_%"]
 
-    st.markdown("#### Look at the real answers")
-    steps = load_live_steps()
-    if st.toggle("Only steps where the models disagree", value=True):
-        steps = disagreements(steps)
-    left, right = st.columns([2, 1])
-    tasks = sorted(steps["task"].unique())
-    task = left.selectbox("Task", tasks, index=tasks.index(first_example(steps)[0]))
-    steps = steps[steps["task"] == task]
-    numbers = sorted(steps["step"].unique())
-    step = right.selectbox("Step", numbers, index=numbers.index(first_example(steps)[1]))
-    steps = steps[steps["step"] == step].set_index("model")
+    st.subheader("What I found")
+    one, two, three = st.columns(3)
+    with one.container(border=True, height="stretch"):
+        st.metric("The small model is weaker", f"{small:.0f}% vs {large:.0f}%")
+        st.write("How often the small and the large model chose exactly the expected action.")
+    with two.container(border=True, height="stretch"):
+        st.metric("Switching models is slow", f"{slower:.0f}x slower")
+        st.write("The first step after a switch, in a conversation of about 3,000 words.")
+    with three.container(border=True, height="stretch"):
+        st.metric(
+            "A simple rule beat my router",
+            f"{policies[POLICY_NAMES['workload_only']]:.0f}% vs "
+            f"{policies[POLICY_NAMES['lgbm']]:.0f}%",
+        )
+        st.write("Tasks passed by a one-line rule and by the router I trained.")
 
-    st.markdown("**Reference call**")
-    st.code(format_reference(steps["ref"].iloc[0]), language="json", wrap_lines=True)
+
+def show_step(steps: pd.DataFrame, request: str, example: Example | None = None) -> None:
+    """One step: what the user asked, what was expected and what each model did."""
+    import streamlit as st
+
+    with st.chat_message("user", avatar=":material/person:"):
+        st.caption("The user asked")
+        st.text(request)
+    with st.chat_message("assistant", avatar=":material/flag:"):
+        st.caption("The expected next action")
+        if example:
+            st.write(example.expected)
+        else:
+            st.code(format_reference(steps["ref"].iloc[0]), language="json", wrap_lines=True)
+
     for col, model in zip(st.columns(3), MODELS, strict=True):
         row = steps.loc[model]
-        box = col.success if row["exact_call"] else col.warning if row["right_tool"] else col.error
-        box(f"**{model}:** {verdict(row['right_tool'], row['exact_call'])}")
-        col.code(row["reply"], language=None, wrap_lines=True)
-        col.caption(f"{row['seconds']:.0f} s for {row['prompt_tokens']:,} prompt tokens")
+        with col.container(border=True, height="stretch"):
+            st.markdown(f"**{SIZES[model]} model** ({model})")
+            text = verdict(row["right_tool"], row["exact_call"])
+            if row["exact_call"]:
+                st.success(text, icon=":material/check_circle:")
+            else:
+                st.warning(text, icon=":material/error:")
+            if example:
+                st.write(example.summaries[model])
+            with st.expander("Exact answer", expanded=example is None):
+                st.code(row["reply"], language=None, wrap_lines=True)
+                st.caption(f"Took {row['seconds']:.0f} s on a free GPU")
+
+
+def show_examples() -> None:
+    """Tab 1: hand-picked examples, then every recorded step."""
+    import streamlit as st
+
+    steps, requests = load_live_steps(), load_requests()
+    st.markdown("#### Same request, three models. Who gets it right?")
+    titles = [e.title for e in EXAMPLES]
+    chosen = st.segmented_control(
+        "Pick an example", titles, default=titles[0], required=True, key="example"
+    )
+    example = EXAMPLES[titles.index(chosen)]
+    here = steps[(steps["task"] == example.task) & (steps["step"] == example.step)]
+    show_step(here.set_index("model"), requests[example.task, example.step], example)
+    st.info(example.takeaway, icon=":material/lightbulb:")
+
+    count = len(requests)
+    if st.toggle(f"Browse all {count} recorded steps", key="browse"):
+        keys = sorted(requests)
+        task, step = st.selectbox(
+            "Request", keys, format_func=lambda k: f"{requests[k][:110]} ({k[0]}, step {k[1]})"
+        )
+        here = steps[(steps["task"] == task) & (steps["step"] == step)]
+        show_step(here.set_index("model"), requests[task, step])
+    st.caption(
+        "Each answer is compared with one recorded reference. A different action can still be "
+        "reasonable, so this is not the same as success. "
+        "Requests: BFCL, via TwinRouterBench (Apache 2.0). Names and accounts are fictional."
+    )
 
 
 def show_switching() -> None:
-    """Tab 2: measured time to read the context again after a model switch."""
+    """Tab 2: measured time to read the conversation again after a model switch."""
     import streamlit as st
 
-    st.subheader("What does switching models cost?")
+    st.markdown("#### Why not just switch to a cheaper model whenever a step looks easy?")
     st.write(
-        "A model that already has the conversation in its cache only reads the new tokens. "
-        "After a switch, the new model must read everything again."
+        "Because the new model has not read the conversation yet. It is like handing a long email "
+        "thread to a new colleague: they must read all of it before they can reply."
     )
     lat = pd.read_csv(RESULTS_DIR / "live" / "live_switch_latency.csv")
-    context = st.select_slider(
-        "Conversation length (tokens)", sorted(lat["context_tokens"].unique()), value=4000,
-        format_func=lambda n: f"{n:,}",
+    left, right = st.columns(2)
+    context = left.select_slider(
+        "How long is the conversation?", sorted(lat["context_tokens"].unique()), value=4000,
+        format_func=lambda n: f"about {n * 3 // 4:,} words",
     )
-    now = lat[lat["context_tokens"] == context].set_index("model")
-    for col, model in zip(st.columns(3), MODELS, strict=True):
-        row = now.loc[model]
-        col.metric(f"Switching to {model}", f"{row['times_slower']:.0f}x slower")
-        col.caption(f"{row['warm_s']:.1f} s if cached, {row['cold_s']:.0f} s after switching")
-    chart = lat.pivot(index="context_tokens", columns="model", values="times_slower")[MODELS]
-    st.line_chart(chart, x_label="Conversation length (tokens)", y_label="Times slower")
+    model = right.segmented_control(
+        "Which model takes over?", MODELS, default="14B", required=True,
+        format_func=lambda m: f"{SIZES[m]} ({m})",
+    )
+    row = lat[(lat["context_tokens"] == context) & (lat["model"] == model)].iloc[0]
+    st.metric("After a switch, the next step is", f"{row['times_slower']:.0f}x slower")
+    bars = pd.DataFrame({
+        "Situation": ["Same model", "New model"],
+        "Seconds to read": [row["warm_s"], row["cold_s"]],
+    })
+    st.bar_chart(
+        bars, x="Situation", y="Seconds to read", horizontal=True, height=190, sort=False,
+        x_label="", y_label="Seconds to read the conversation", color="#2a78d6",
+    )
+    st.write(
+        f"**{row['warm_s']:.1f} seconds** if the same model continues, "
+        f"**{row['cold_s']:.0f} seconds** if a new one takes over."
+    )
     st.caption(
-        "Measured on free Kaggle T4 GPUs with 200 new tokens per step. "
-        "The seconds depend on the hardware, so compare the ratios."
+        "Measured on free Kaggle GPUs, which are slow. Faster hardware shrinks the seconds, so "
+        "the ratio matters more. Word counts are estimates (4 tokens to 3 words)."
     )
 
 
@@ -157,22 +277,63 @@ def show_router() -> None:
     """Tab 3: the router against simple baselines on the labelled benchmark."""
     import streamlit as st
 
-    st.subheader("Does the router beat simple rules?")
-    df = load_policies().set_index("Policy")
-    rule, router = df.loc["Task type only"], df.loc["Router (LightGBM)"]
+    st.markdown("#### Did my router choose well?")
+    df = load_policies()
+    by_name = df.set_index("Approach")
+    rule, router = by_name.loc[POLICY_NAMES["workload_only"]], by_name.loc[POLICY_NAMES["lgbm"]]
     st.write(
-        f"Not on quality. Looking only at the task type passes {rule.iloc[0]:.1f}% of tasks, "
-        f"against {router.iloc[0]:.1f}% for the router. The router saves slightly more: "
-        f"{router.iloc[1]:.1f}% against {rule.iloc[1]:.1f}%. In this benchmark, nearly all "
-        "steps that need the strongest tier come from coding tasks."
+        f"It saved a lot, but a simpler rule did better. The rule passed "
+        f"**{rule.iloc[0]:.0f}%** of tasks and saved {rule.iloc[1]:.0f}% of the cost. My router "
+        f"passed **{router.iloc[0]:.0f}%** and saved {router.iloc[1]:.0f}%. "
+        "The rule sends each task type to one fixed model."
     )
-    df = df.sort_values("Tasks fully passed (%)", ascending=False).reset_index()
+    percent = {"min_value": 0, "max_value": 100, "format": "%.0f%%"}
     st.dataframe(
-        df.style.format(precision=1), hide_index=True, width="stretch",
+        df, hide_index=True, width="stretch",
+        column_config={
+            name: st.column_config.ProgressColumn(name, width="small", **percent)
+            for name in df.columns[1:]
+        },
+    )
+    st.write(
+        "**Why?** In this benchmark, almost all hard steps are coding steps. Recognising a coding "
+        "task is most of the work, so a complex router has little left to add."
     )
     st.caption(
-        "970 labelled steps from TwinRouterBench, 5-fold cross-validation grouped by task. "
-        "Savings are estimates from the benchmark's prices, relative to the strongest tier."
+        "*Perfect choices* means always picking the cheapest model that works, which no real "
+        "router can know in advance. "
+        "970 labelled steps from TwinRouterBench, 5-fold cross-validation grouped by task. Savings "
+        "are estimates from the benchmark's prices, compared with always using the strongest model."
+    )
+
+
+def show_about() -> None:
+    """Tab 4: method, vocabulary and limits."""
+    import streamlit as st
+
+    st.markdown(
+        f"""
+#### How I tested it
+1. **Trained a router** to predict, for each step, the cheapest model that is good enough.
+2. **Compared it with simple rules** on 970 labelled steps it had not seen in training.
+3. **Ran three real models** (Qwen2.5 with 3, 7 and 14 billion parameters) on the same recorded
+   steps, on free Kaggle GPUs.
+4. **Timed a model switch** at five conversation lengths.
+
+#### Words used here
+- **AI agent:** a program that lets an AI model use tools, such as booking or file tools, one step
+  at a time.
+- **Router:** the part that decides which model handles the next step.
+- **3B, 7B, 14B:** model size in billions of parameters. Larger models are usually better, but
+  slower and more expensive.
+
+#### Limits
+- Answers were compared with one reference each, which is not the same as task success.
+- The real runs cover tool use only. Ten very long steps were skipped.
+- The gap between the medium and the large model is within the margin of error.
+
+Everything here is replayed from saved results. [Code, data and full method on GitHub]({REPO_URL})
+"""
     )
 
 
@@ -180,19 +341,27 @@ def run_app() -> None:
     """Main Streamlit application."""
     import streamlit as st
 
-    st.set_page_config(page_title="Agent Step Router", layout="wide")
+    st.set_page_config(
+        page_title="Agent Step Router", page_icon=":material/alt_route:", layout="centered"
+    )
     st.title("Agent Step Router")
     st.markdown(
-        "AI agents work in many small steps. Can a router send each step to the cheapest model "
-        f"that can handle it, and is switching worth it? [Code and method on GitHub]({REPO_URL})"
+        "AI agents finish a job in many small steps, and using the biggest model for every step is "
+        "expensive. **Can the easy steps go to a smaller, cheaper model?** I built a router to "
+        f"find out and tested it with real models. [View the code]({REPO_URL})"
     )
-    models, switching, router = st.tabs(["Compare models", "Cost of switching", "Router results"])
-    with models:
-        show_models()
+    show_findings()
+    examples, switching, router, about = st.tabs(
+        ["See examples", "Cost of switching", "Router vs simple rule", "How it works"]
+    )
+    with examples:
+        show_examples()
     with switching:
         show_switching()
     with router:
         show_router()
+    with about:
+        show_about()
 
 
 if __name__ == "__main__":
