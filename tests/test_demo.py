@@ -8,13 +8,17 @@ from pathlib import Path
 import pandas as pd
 import pytest
 from demo.app import (
+    ASSISTANTS,
     EXAMPLES,
     MODELS,
     POLICY_NAMES,
+    ROUTES,
+    STAGES,
     format_reference,
     load_live_steps,
     load_policies,
     load_requests,
+    route,
     verdict,
 )
 from scripts.generate_chart import generate_chart
@@ -77,11 +81,32 @@ def test_example_claims_match_the_saved_answers() -> None:
     assert "182.5" in steps.loc[(shares.task, shares.step, "7B"), "reply"]
 
 
+def test_route_counts_task_words_and_caps_long_text() -> None:
+    plain = route("Hello there", "tools", "start")
+    assert plain["extra_words"] == 0 and plain["has_code"] == 0
+    assert route("Fix the bug", "tools", "start")["extra_words"] == 2
+    assert route("```x```", "tools", "start")["has_code"] == 1
+    assert route("fix " * 150, "tools", "start")["extra_words"] == 30
+
+
+def test_playground_decisions_are_complete_and_follow_the_rule() -> None:
+    grid = pd.read_csv(APP_PATH.parent.parent / "results" / "playground.csv")
+    assert set(grid["assistant"]) == set(ASSISTANTS)
+    assert set(grid["stage"]) == set(STAGES)
+    assert set(grid["tier"]) <= set(ROUTES)
+    assert not grid.duplicated(["assistant", "stage", "extra_words", "has_code"]).any()
+    clear = (grid["small_is_enough_%"] - grid["confidence_needed_%"]).abs() > 0.1
+    confident = grid["small_is_enough_%"] >= grid["confidence_needed_%"]
+    assert ((grid["tier"] == "low") == confident)[clear].all()
+
+
 def test_app_runs_without_errors() -> None:
     testing = pytest.importorskip("streamlit.testing.v1")
     app = testing.AppTest.from_file(APP_PATH, default_timeout=60).run()
     assert not app.exception
     app.toggle(key="browse").set_value(True).run()
+    assert not app.exception
+    app.text_area(key="text_tools").set_value("Fix the bug").run()
     assert not app.exception
 
 

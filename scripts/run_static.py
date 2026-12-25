@@ -14,6 +14,7 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from scripts.analyze_live import readme_section
+from scripts.run_confidence import readme_section as confidence_section
 from src.eval.baselines import BASELINES
 from src.eval.data import (
     TIER_ID_TO_NAME,
@@ -290,67 +291,74 @@ def _print_table(df: pd.DataFrame) -> None:
         print(fmt.format(**vals))
 
 
-def _write_readme(table_all: pd.DataFrame, table_swe: pd.DataFrame, results_dir: Path) -> None:
-    """Generate README.md with results tables from results/ data."""
-    lines = [
+def _readme_intro() -> list[str]:
+    """Plain-language opening, with every number read from results/."""
+    table = pd.read_csv("results/confidence_table.csv").set_index(["subset", "policy"])
+    passed, saved = table["tasks_passed_%"], table["cost_saved_%"]
+    live = pd.read_csv("results/live/live_summary.csv").set_index("model")["exact_call_%"]
+    lat = pd.read_csv("results/live/live_switch_latency.csv")
+    slower = lat[(lat["model"] == "14B") & (lat["context_tokens"] == 4000)]["times_slower"].iloc[0]
+    first, careful, rule = ("all", "lgbm"), ("all", "lgbm_careful"), ("all", "workload_only")
+    return [
         "# agent-step-router",
         "",
-        "An open-source router that picks the cheapest model tier able to handle each step",
-        "of an LLM agent's task, and avoids model switches that cost more than they save.",
+        "**Can AI agents send easy steps to a cheaper model without failing the task?**",
         "",
-        "**[Try the live demo](https://agent-step-router.streamlit.app/)**",
+        "AI agents finish a job in many small steps, and using the biggest model for every step",
+        "is expensive. This project trains a router that picks a model for each step, compares it",
+        "with simple rules, and runs three real models to measure what switching costs.",
         "",
-        "## Problem",
+        "**[Try the live demo](https://agent-step-router.streamlit.app/)** (no login or API key)",
         "",
-        "LLM agents break tasks into multi-step tool-calling sequences. Each step has",
-        "different difficulty: simple retrieval doesn't need the same model as complex",
-        "code generation. Sending every step to the largest model wastes money; sending",
-        "every step to the smallest model fails hard tasks.",
+        "![Demo: three models answer one request, then the router picks a model](docs/demo.gif)",
         "",
-        "This project trains a lightweight classifier (LightGBM) on five text-derived",
-        "features to route each step to the cheapest tier that can handle it. A",
-        "switching-aware policy avoids tier changes when the cache-reload cost exceeds",
-        "the expected saving.",
+        "## What I found",
+        "",
+        f"- **Being careful pays off.** My first router passed {passed[first]:.0f}% of tasks. "
+        f"Sending doubtful steps to a stronger model raised that to {passed[careful]:.0f}%, while "
+        f"still saving {saved[careful]:.0f}% of the cost.",
+        f"- **A simple rule is just as good.** One fixed model per task type passes "
+        f"{passed[rule]:.0f}% and saves {saved[rule]:.0f}%, because almost all hard steps in this "
+        "benchmark are coding steps.",
+        f"- **Switching models is slow.** The new model must read the whole conversation again: "
+        f"about {slower:.0f}x slower for the next step at 4,000 tokens.",
+        f"- **Small models are weaker.** The 3B model chose exactly the expected action in "
+        f"{live['3B']:.0f}% of steps, the 14B model in {live['14B']:.0f}%.",
+        "",
+        "Savings are estimates from benchmark prices, compared with always using the strongest",
+        "model.",
+    ]
+
+
+def _write_readme(table_all: pd.DataFrame, table_swe: pd.DataFrame, results_dir: Path) -> None:
+    """Generate README.md with results tables from results/ data."""
+    lines = [*_readme_intro(), "", "## How it works", ""]
+    lines += [
+        "A LightGBM classifier reads five simple clues from the messages (length, tool calls,",
+        "task words, code, step number) and predicts the cheapest model tier that is strong",
+        "enough. The careful version moves up a tier when it is unsure. A switching-aware policy",
+        "avoids changes that cost more than they save.",
         "",
         "![Cost vs Quality](results/main_chart.png)",
         "",
-        "## Key finding",
-        "",
     ]
-
-    wo = table_all[table_all["policy"] == "workload_only"]
-    lgbm = table_all[table_all["policy"] == "lgbm"]
-    high = table_all[table_all["policy"] == "always_high"]
-    if not wo.empty and not lgbm.empty and not high.empty:
-        wo_tpr = wo.iloc[0]["traj_pass_rate"] * 100
-        lgbm_tpr = lgbm.iloc[0]["traj_pass_rate"] * 100
-        lgbm_sav = lgbm.iloc[0]["savings_aware_%"]
-        lines.append(
-            f"The workload-only baseline passes more trajectories ({wo_tpr:.1f}%) "
-            f"than the LightGBM router ({lgbm_tpr:.1f}%). This is because workload is "
-            "the dominant routing signal in TwinRouterBench \u2014 168 of 170 high-tier "
-            "steps are swebench. The router's advantage is cost: it saves "
-            f"{lgbm_sav:.0f}% vs always-high while the workload-only baseline saves less."
-        )
-    else:
-        lines.append(
-            "The workload-only baseline passes more trajectories than the LightGBM "
-            "router. The router's advantage is cost savings vs always-high."
-        )
-    lines.append("")
 
     lines.append("## Results")
     lines.append("")
-    lines.append("All numbers come from `scripts/run_static.py` writing to `results/`.")
+    lines.append("All numbers come from scripts in `scripts/` writing to `results/`.")
+    lines.append("")
+    lines.extend(confidence_section())
+    lines.append("### All policies, single split")
+    lines.append("")
     lines.append("5-fold trajectory-grouped CV (stratified by workload).")
     lines.append("Mean \u00b1 std across folds.")
     lines.append("Savings are % of always-high cost.")
     lines.append("")
-    lines.append("### All workloads")
+    lines.append("#### All workloads")
     lines.append("")
     lines.extend(_markdown_table(table_all))
     lines.append("")
-    lines.append("### SWE-bench only")
+    lines.append("#### SWE-bench only")
     lines.append("")
     lines.extend(_markdown_table(table_swe))
     lines.append("")
@@ -378,7 +386,9 @@ def _write_readme(table_all: pd.DataFrame, table_swe: pd.DataFrame, results_dir:
     lines.append("cd agent-step-router")
     lines.append("git clone --depth 1 https://github.com/CommonstackAI/TwinRouterBench")
     lines.append("pip install -e ./TwinRouterBench && pip install -e .")
-    lines.append("python scripts/run_static.py          # static evaluation")
+    lines.append("python scripts/run_confidence.py      # careful router vs simple rule")
+    lines.append("python scripts/run_static.py          # all policies, writes this README")
+    lines.append("python scripts/export_playground.py   # decisions for the demo")
     lines.append("python scripts/generate_chart.py      # main chart")
     lines.append("python scripts/run_live.py --dry-run   # live pipeline (mock tokens)")
     lines.append("```")
@@ -402,8 +412,7 @@ def _write_readme(table_all: pd.DataFrame, table_swe: pd.DataFrame, results_dir:
     lines.append("- 970 labelled steps from TwinRouterBench; swebench dominates the high tier.")
     lines.append("- Static token counts approximated (chars // 4); output is a fixed 500.")
     lines.append("- Mid and mid_high tiers share the same 7B model (3 models for 4 tiers).")
-    lines.append("- The router trades trajectory pass rate for cost savings \u2014 workload-only")
-    lines.append("  passes more trajectories but costs more.")
+    lines.append("- The router reads simple clues, not meaning, and only ties with a simple rule.")
     lines.append("- Real runs cover only tool-calling steps and score agreement with a reference.")
     lines.append("- Evaluated on one dataset; production routing needs domain calibration.")
     lines.append("")

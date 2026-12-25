@@ -1,36 +1,69 @@
 # agent-step-router
 
-An open-source router that picks the cheapest model tier able to handle each step
-of an LLM agent's task, and avoids model switches that cost more than they save.
+**Can AI agents send easy steps to a cheaper model without failing the task?**
 
-**[Try the live demo](https://agent-step-router.streamlit.app/)**
+AI agents finish a job in many small steps, and using the biggest model for every step
+is expensive. This project trains a router that picks a model for each step, compares it
+with simple rules, and runs three real models to measure what switching costs.
 
-## Problem
+**[Try the live demo](https://agent-step-router.streamlit.app/)** (no login or API key)
 
-LLM agents break tasks into multi-step tool-calling sequences. Each step has
-different difficulty: simple retrieval doesn't need the same model as complex
-code generation. Sending every step to the largest model wastes money; sending
-every step to the smallest model fails hard tasks.
+![Demo: three models answer one request, then the router picks a model](docs/demo.gif)
 
-This project trains a lightweight classifier (LightGBM) on five text-derived
-features to route each step to the cheapest tier that can handle it. A
-switching-aware policy avoids tier changes when the cache-reload cost exceeds
-the expected saving.
+## What I found
+
+- **Being careful pays off.** My first router passed 89% of tasks. Sending doubtful steps to a stronger model raised that to 94%, while still saving 63% of the cost.
+- **A simple rule is just as good.** One fixed model per task type passes 93% and saves 66%, because almost all hard steps in this benchmark are coding steps.
+- **Switching models is slow.** The new model must read the whole conversation again: about 15x slower for the next step at 4,000 tokens.
+- **Small models are weaker.** The 3B model chose exactly the expected action in 45% of steps, the 14B model in 56%.
+
+Savings are estimates from benchmark prices, compared with always using the strongest
+model.
+
+## How it works
+
+A LightGBM classifier reads five simple clues from the messages (length, tool calls,
+task words, code, step number) and predicts the cheapest model tier that is strong
+enough. The careful version moves up a tier when it is unsure. A switching-aware policy
+avoids changes that cost more than they save.
 
 ![Cost vs Quality](results/main_chart.png)
 
-## Key finding
-
-The workload-only baseline passes more trajectories (93.1%) than the LightGBM router (88.1%). This is because workload is the dominant routing signal in TwinRouterBench — 168 of 170 high-tier steps are swebench. The router's advantage is cost: it saves 68% vs always-high while the workload-only baseline saves less.
-
 ## Results
 
-All numbers come from `scripts/run_static.py` writing to `results/`.
+All numbers come from scripts in `scripts/` writing to `results/`.
+
+### Making the router more careful
+
+One step sent to a model that is too weak fails the whole task. The first router did this
+often on coding tasks. The careful router picks the cheapest tier it is confident about,
+so a doubtful step goes to a stronger model. The confidence level is chosen on training
+tasks only.
+
+| Policy | Tasks passed | Cost saved | Passed vs rule (points) | Saved vs rule (points) |
+|---|---|---|---|---|
+| Simple rule (told the task type) | 93.1% | 65.6% | — | — |
+| First router | 88.8% | 68.8% | -4.3 [-6.2, -2.5] | +3.2 [+0.4, +5.6] |
+| **Careful router** | 93.7% | 63.0% | +0.6 [-0.7, +2.0] | -2.6 [-5.8, +0.1] |
+| Careful, shuffled control | 88.7% | 52.0% | -4.4 [-7.1, -1.8] | -13.7 [-20.5, -7.5] |
+| Logistic router | 94.0% | 53.3% | +1.0 [+0.2, +1.9] | -12.3 [-16.9, -7.9] |
+| Careful logistic router | 94.0% | 54.3% | +1.0 [+0.2, +1.9] | -11.3 [-15.9, -7.1] |
+
+On coding tasks (SWE-bench) the pass rate rose from 39.0% to 82.5%.
+Overall the careful LightGBM router and the rule are within the margin of error on both
+measures. The rule is told the task type; the router only reads the messages.
+
+5-fold cross-validation repeated with five random splits, so the first router's numbers
+differ slightly from the single-split table below. Brackets are 95% intervals from
+resampling whole tasks. Reproduce with `python scripts/run_confidence.py`.
+
+### All policies, single split
+
 5-fold trajectory-grouped CV (stratified by workload).
 Mean ± std across folds.
 Savings are % of always-high cost.
 
-### All workloads
+#### All workloads
 
 | Policy | StepPass | TrajPass | Exact | Cost(aw) | Savings |
 |--------|----------|----------|-------|----------|---------|
@@ -49,7 +82,7 @@ Savings are % of always-high cost.
 | lgbm_switch_h3 | 93.3±2.2 | 89.2±4.2 | 78.1±3.6 | $1.41 | 67.2% |
 | lgbm_switch_h5 | 91.6±2.5 | 88.1±3.4 | 77.1±2.2 | $1.35 | 68.5% |
 
-### SWE-bench only
+#### SWE-bench only
 
 | Policy | StepPass | TrajPass | Exact | Cost(aw) | Savings |
 |--------|----------|----------|-------|----------|---------|
@@ -122,7 +155,9 @@ git clone https://github.com/rshambhavipillai/agent-step-router
 cd agent-step-router
 git clone --depth 1 https://github.com/CommonstackAI/TwinRouterBench
 pip install -e ./TwinRouterBench && pip install -e .
-python scripts/run_static.py          # static evaluation
+python scripts/run_confidence.py      # careful router vs simple rule
+python scripts/run_static.py          # all policies, writes this README
+python scripts/export_playground.py   # decisions for the demo
 python scripts/generate_chart.py      # main chart
 python scripts/run_live.py --dry-run   # live pipeline (mock tokens)
 ```
@@ -146,8 +181,7 @@ Internet on, then use Save Version > Save & Run All. It took several hours.
 - 970 labelled steps from TwinRouterBench; swebench dominates the high tier.
 - Static token counts approximated (chars // 4); output is a fixed 500.
 - Mid and mid_high tiers share the same 7B model (3 models for 4 tiers).
-- The router trades trajectory pass rate for cost savings — workload-only
-  passes more trajectories but costs more.
+- The router reads simple clues, not meaning, and only ties with a simple rule.
 - Real runs cover only tool-calling steps and score agreement with a reference.
 - Evaluated on one dataset; production routing needs domain calibration.
 
