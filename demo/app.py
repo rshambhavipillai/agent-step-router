@@ -48,6 +48,44 @@ STARTER_TEXT = {
     "meetings": "Summarise what the team decided about the budget.",
     "coding": "Fix the date error on the login page.",
 }
+# Plain-language text for each recorded coding task: title, description, lesson.
+RACE = {
+    "Work counted twice": (
+        "The same work is counted twice",
+        "A cost report adds up AI chats. When a chat is continued later, its new log starts with a "
+        "copy of the old one, so the old part is paid for twice in the report. Fix it.",
+        "The description was clear, so the smallest model was enough.",
+    ),
+    "Trip through several models": (
+        "A detour is calculated wrongly",
+        "Someone switches from Opus to Sonnet, then to Haiku, then back to Opus. The tool must "
+        "compare this whole detour with never having switched.",
+        "Haiku missed one rule: every change of model means reading the conversation again, also "
+        "in the middle of the detour. Its answer looked right but gave the wrong amount.",
+    ),
+    "Results as JSON": (
+        "Export the results for other programs",
+        "Add an option that prints the report as clean data (JSON), with exact names, rounding "
+        "and error messages.",
+        "There were many small rules, but no hard idea. The smallest model followed them all.",
+    ),
+    "Cost of subagents": (
+        "Some costs are missing",
+        "An AI agent can start helper agents. Their costs are saved in two places, and some "
+        "are in both. Add them to the report without counting anything double.",
+        "Even with two sources to combine, the smallest model was enough.",
+    ),
+    "Honest confidence": (
+        "Show how sure the tool is",
+        "5 of 5 successes does not prove much. Show the uncertainty with a statistics formula, "
+        "written like this: 100% (57-100%).",
+        "Haiku got the formula right but wrote (57%-100%), with one % too many. It is a tiny "
+        "mistake, but the tests are strict and count it as a failure.",
+    ),
+}
+SECTIONS = ["Small models' mistakes", "Cost of switching", "Router vs simple rule",
+            "How I tested it"]
+WORK_DAYS = 22
 
 
 @dataclass(frozen=True)
@@ -175,9 +213,67 @@ def route(text: str, assistant: str, stage: str, path: Path | None = None) -> pd
     return grid[(grid["extra_words"] == words) & (grid["has_code"] == has_code)].iloc[0]
 
 
+def race_page(records: list[dict]) -> str:
+    """The race as one HTML page, with the recorded attempts built in."""
+    tasks = []
+    for name, (title, text, lesson) in RACE.items():
+        own = [r for r in records if r["name"] == name]
+        models = {r["alias"]: {k: r[k] for k in ("passed", "cost", "seconds", "diff")} for r in own}
+        tasks.append({"title": title, "text": text, "lesson": lesson, "models": models})
+    data = json.dumps(tasks).replace("</", "<\\/")  # keeps text from closing the script
+    page = (ROOT / "demo" / "race.html").read_text(encoding="utf-8")
+    return page.replace("/*DATA*/[]", data)
+
+
+def monthly_costs(tasks_per_day: int, path: Path | None = None) -> pd.DataFrame:
+    """Cost of a month of similar tasks for each strategy, from the average attempt."""
+    df = pd.read_csv(path or RESULTS_DIR / "race" / "race_summary.csv")
+    return pd.DataFrame({
+        "Plan": df["strategy"],
+        "Solved": [f"{s} of {t}" for s, t in zip(df["solved"], df["tasks"], strict=True)],
+        "Cost per month": df["cost_usd"] / df["tasks"] * tasks_per_day * WORK_DAYS,
+    })
+
+
 # ---------------------------------------------------------------------------
 # Streamlit UI
 # ---------------------------------------------------------------------------
+
+
+def show_race() -> None:
+    """Tab 1: guess the cheapest model that solves a task, then watch the replay."""
+    import streamlit as st
+
+    records = json.loads((RESULTS_DIR / "race" / "harder_results.json").read_text("utf-8"))
+    with st.container(border=True):
+        st.iframe(race_page(records), height="content")
+    st.caption(
+        "A replay of real attempts from 26 December 2026, 8 times faster than real time. Each "
+        "model tried each task once and did not see the tests. No model is called while you play."
+    )
+
+    st.markdown("#### What would this cost in a month?")
+    per_day = st.slider("Similar tasks per day", 5, 200, 50, step=5, key="per_day")
+    costs = monthly_costs(per_day)
+    start_small, sonnet = (
+        costs.set_index("Plan").loc[p, "Cost per month"]
+        for p in ("Haiku first, then Sonnet", "Always Sonnet 5.6")
+    )
+    st.dataframe(
+        costs, hide_index=True, width="stretch",
+        column_config={"Cost per month": st.column_config.NumberColumn(format="$%.0f")},
+    )
+    st.info(
+        f"**Start small and move up only when the tests fail.** On these five tasks, this solved "
+        f"as many as always using Sonnet, for {1 - start_small / sonnet:.0%} less money. "
+        "It is slower when a second try is needed.",
+        icon=":material/lightbulb:",
+    )
+    st.caption(
+        f"Assumes {WORK_DAYS} working days and that your tasks cost as much as these five. The "
+        "last plan is calculated from the same attempts, and it needs good tests. Five tasks are a "
+        "small sample. Costs are Claude Code's own estimates."
+    )
 
 
 def show_findings() -> None:
@@ -190,7 +286,7 @@ def show_findings() -> None:
     policies = load_policies().set_index("Approach")["Tasks passed (%)"]
     small, large = summary.loc["3B", "exact_call_%"], summary.loc["14B", "exact_call_%"]
 
-    st.subheader("What I found")
+    st.markdown("#### What I found")
     one, two, three = st.columns(3)
     with one.container(border=True, height="stretch"):
         st.metric("The small model is weaker", f"{small:.0f}% vs {large:.0f}%")
@@ -242,7 +338,7 @@ def show_step(steps: pd.DataFrame, request: str, example: Example | None = None)
 
 
 def show_examples() -> None:
-    """Tab 1: hand-picked examples, then every recorded step."""
+    """Hand-picked examples, then every recorded step."""
     import streamlit as st
 
     steps, requests = load_live_steps(), load_requests()
@@ -318,7 +414,7 @@ def show_playground() -> None:
 
 
 def show_switching() -> None:
-    """Tab 3: measured time to read the conversation again after a model switch."""
+    """Measured time to read the conversation again after a model switch."""
     import streamlit as st
 
     st.markdown("#### Why not just switch to a cheaper model whenever a step looks easy?")
@@ -356,7 +452,7 @@ def show_switching() -> None:
 
 
 def show_router() -> None:
-    """Tab 4: the routers against simple baselines on the labelled benchmark."""
+    """The routers against simple baselines on the labelled benchmark."""
     import streamlit as st
 
     st.markdown("#### Did my router choose well?")
@@ -403,7 +499,7 @@ saves {rule.iloc[1]:.0f}%. The difference is within the margin of error, so I ca
 
 
 def show_about() -> None:
-    """Tab 5: method, vocabulary and limits."""
+    """Method, vocabulary and limits."""
     import streamlit as st
 
     st.markdown(
@@ -414,6 +510,8 @@ def show_about() -> None:
 3. **Ran three real models** (Qwen2.5-3B, 7B and 14B-Instruct) on the same recorded
    steps, on free Kaggle GPUs.
 4. **Timed a model switch** at five conversation lengths.
+5. **Gave five coding tasks to three Claude models** and checked them with tests they had not
+   seen. This is the race.
 
 #### Words used here
 - **AI agent:** a program that lets an AI model use tools, such as booking or file tools, one step
@@ -425,11 +523,24 @@ def show_about() -> None:
 #### Limits
 - Answers were compared with one reference each, which is not the same as task success.
 - The real runs cover tool use only. Ten very long steps were skipped.
+- The race has five tasks from one project and one attempt per model.
 - The gap between the medium and the large model is within the margin of error.
 
 Everything here is replayed from saved results. [Code, data and full method on GitHub]({REPO_URL})
 """
     )
+
+
+def show_results() -> None:
+    """Tab 3: the findings, with one topic open at a time."""
+    import streamlit as st
+
+    show_findings()
+    section = st.segmented_control(
+        "Look closer", SECTIONS, default=SECTIONS[0], required=True, key="section"
+    )
+    topics = [show_examples, show_switching, show_router, show_about]
+    topics[SECTIONS.index(section)]()
 
 
 def run_app() -> None:
@@ -441,25 +552,16 @@ def run_app() -> None:
     )
     st.title("Agent Step Router")
     st.markdown(
-        "AI agents finish a job in many small steps, and using the biggest model for every step is "
-        "expensive. **Can the easy steps go to a smaller, cheaper model?** I built a router to "
-        f"find out and tested it with real models. [View the code]({REPO_URL})"
+        "Big AI models are better, but they cost more. **When is a small, cheap model good "
+        f"enough?** Guess first, then see what really happened. [View the code]({REPO_URL})"
     )
-    show_findings()
-    examples, playground, switching, router, about = st.tabs(
-        ["See examples", "Try the router", "Cost of switching", "Router vs simple rule",
-         "How it works"]
-    )
-    with examples:
-        show_examples()
+    race, playground, results = st.tabs(["The race", "Try my router", "What I found"])
+    with race:
+        show_race()
     with playground:
         show_playground()
-    with switching:
-        show_switching()
-    with router:
-        show_router()
-    with about:
-        show_about()
+    with results:
+        show_results()
 
 
 if __name__ == "__main__":

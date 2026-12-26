@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<style>
+:root{--ink:#1f2328;--soft:#59636e;--line:#d1d9e0;--tint:#f3f5f7;--blue:#2a78d6;--good:#1a7f37;--bad:#b3261e}
+*{box-sizing:border-box}
+body{margin:0;padding:2px;font:16px/1.5 "Source Sans Pro","Source Sans 3",system-ui,sans-serif;color:var(--ink)}
+h3{font-size:21px;margin:4px 0}p{margin:0 0 12px}
+.top{display:flex;justify-content:space-between;color:var(--soft);font-size:14px}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0 18px}
+button{font:inherit;padding:8px 16px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink);cursor:pointer}
+button:hover{border-color:var(--blue)}button:focus-visible,summary:focus-visible{outline:3px solid #9cc3f2;outline-offset:1px}
+button[aria-pressed=true]{background:#e8f1fc;border-color:var(--blue);color:#154f94;font-weight:600}
+button.main{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:600}
+.lane{margin-bottom:14px}.head{display:flex;justify-content:space-between;gap:12px}
+.track{height:12px;border-radius:6px;background:var(--tint);overflow:hidden;margin:4px 0}
+.bar{height:100%;width:0;background:var(--blue)}
+.note{font-size:14px;color:var(--soft);min-height:21px}
+.ok{color:var(--good);font-weight:600}.no{color:var(--bad);font-weight:600}
+.box{border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin:4px 0 14px}
+details{margin:0 0 14px}summary{cursor:pointer;color:#154f94}
+pre{font:12.5px/1.5 ui-monospace,Consolas,monospace;background:var(--tint);border-radius:8px;padding:10px;overflow:auto;max-height:340px;margin:8px 0 0}
+.add{color:var(--good)}.del{color:var(--bad)}.file{font-weight:700}
+label{font-size:14px;color:var(--soft)}
+</style>
+<div class="top"><span id="round"></span><span id="score"></span></div>
+<h3 id="title"></h3>
+<p id="text"></p>
+<b id="ask">Which is the cheapest model that can solve it?</b>
+<div class="row" id="guess" role="group" aria-labelledby="ask"></div>
+<div id="lanes"></div>
+<label id="speedbox"><input type="checkbox" id="real"> Replay at real speed (up to 45 seconds)</label>
+<div id="result" aria-live="polite"></div>
+<div id="code"></div>
+<div class="row"><button id="next" class="main" hidden></button></div>
+<script>
+const DATA = /*DATA*/[];
+const MODELS = [["haiku", "Haiku 5.5"], ["sonnet", "Sonnet 5.6"], ["opus", "Opus 5.6"]];
+const SPEED = 8, $ = id => document.getElementById(id);
+const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+let round = 0, guesses = [], frame = 0;
+
+function el(tag, text, cls) {
+  const e = document.createElement(tag);
+  if (text !== undefined) e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
+}
+const money = c => c < 0.01 ? "under 1 cent" : c < 0.02 ? "about 1 cent" : "$" + c.toFixed(2);
+const cheapest = t => MODELS.find(([m]) => t.models[m].passed)[0];
+const points = () => guesses.filter((g, i) => g === cheapest(DATA[i])).length;
+const nameOf = m => MODELS.find(x => x[0] === m)[1];
+
+function show() {
+  cancelAnimationFrame(frame);
+  const task = DATA[round];
+  $("round").textContent = `Task ${round + 1} of ${DATA.length}`;
+  $("score").textContent = round ? `Score: ${points()} of ${round}` : "";
+  $("title").textContent = task.title;
+  $("text").textContent = task.text;
+  $("ask").hidden = $("speedbox").hidden = false;
+  $("result").replaceChildren(); $("code").replaceChildren(); $("next").hidden = true;
+  $("guess").replaceChildren(...MODELS.map(([m, name]) => {
+    const b = el("button", name);
+    b.setAttribute("aria-pressed", "false");
+    b.onclick = () => guess(m, b);
+    return b;
+  }));
+  $("lanes").replaceChildren(...MODELS.map(([m, name]) => {
+    const lane = el("div", undefined, "lane"), head = el("div", undefined, "head");
+    const track = el("div", undefined, "track"), bar = el("div", undefined, "bar");
+    const time = el("span", "Ready", "note"), note = el("div", "", "note");
+    head.append(el("b", name), time); track.append(bar); lane.append(head, track, note);
+    Object.assign(task.models[m], {bar, time, note});
+    return lane;
+  }));
+}
+
+function guess(model, button) {
+  if (guesses.length > round) return;
+  guesses.push(model);
+  button.setAttribute("aria-pressed", "true");
+  const task = DATA[round], start = performance.now(), done = new Set();
+  const longest = Math.max(...MODELS.map(([m]) => task.models[m].seconds));
+  (function step(now) {
+    const speed = $("real").checked ? 1 : SPEED;
+    const s = still ? longest : Math.max(0, now - start) / 1000 * speed;
+    for (const [m] of MODELS) {
+      const r = task.models[m], part = Math.min(1, s / r.seconds);
+      r.bar.style.width = part * 100 + "%";
+      r.time.textContent = part < 1 ? s.toFixed(0) + " s" : r.seconds.toFixed(0) + " s";
+      if (part === 1 && !done.has(m)) {
+        done.add(m);
+        r.bar.style.background = r.passed ? "var(--good)" : "var(--bad)";
+        r.note.append(el("span", r.passed ? "✓ Tests passed" : "✗ Tests failed", r.passed ? "ok" : "no"),
+                      ` · ${money(r.cost)}`);
+      }
+    }
+    if (done.size < MODELS.length) frame = requestAnimationFrame(step); else finish(model);
+  })(start);
+}
+
+function finish(model) {
+  const task = DATA[round], best = cheapest(task), box = el("div", undefined, "box");
+  box.append(el("b", model === best ? "You were right. " : "Not this time. "),
+             `${nameOf(best)} was the cheapest model that solved it. ${task.lesson}`);
+  $("result").replaceChildren(box);
+  $("score").textContent = `Score: ${points()} of ${round + 1}`;
+  $("code").replaceChildren(...MODELS.map(([m, name]) => {
+    const d = el("details"), pre = el("pre");
+    d.append(el("summary", `See the code ${name} wrote`), pre);
+    for (const line of task.models[m].diff.split("\n")) {
+      const cls = /^(\+\+\+|---)/.test(line) ? "file" : line[0] === "+" ? "add" : line[0] === "-" ? "del" : "";
+      pre.append(el("span", line, cls), "\n");
+    }
+    return d;
+  }));
+  $("next").textContent = round + 1 < DATA.length ? "Next task" : "See my score";
+  $("next").onclick = () => { round++; round < DATA.length ? show() : end(); };
+  $("next").hidden = false;
+}
+
+function end() {
+  const line = `I guessed ${points()} of ${DATA.length} right: which AI model is just good enough? https://agent-step-router.streamlit.app/`;
+  $("round").textContent = "Finished"; $("score").textContent = "";
+  $("title").textContent = `You guessed ${points()} of ${DATA.length} right`;
+  $("text").textContent = "Opus and Sonnet solved every task. Haiku solved 3 of 5, for a tiny part of the cost. Nobody can always tell in advance, so a good plan is to start small, run the tests, and move up only if they fail.";
+  $("ask").hidden = $("speedbox").hidden = true;
+  for (const id of ["guess", "lanes", "code", "result"]) $(id).replaceChildren();
+  const copy = el("button", "Copy my result");
+  copy.onclick = async () => {
+    try { await navigator.clipboard.writeText(line); copy.textContent = "Copied"; }
+    catch { $("result").replaceChildren(el("div", line, "box")); }
+  };
+  $("guess").replaceChildren(copy);
+  $("next").textContent = "Play again";
+  $("next").onclick = () => { round = 0; guesses = []; show(); };
+}
+// The frame grows by itself but does not shrink, for example on the score page.
+new ResizeObserver(() => {
+  if (window.frameElement) window.frameElement.style.height = document.body.offsetHeight + 4 + "px";
+}).observe(document.body);
+show();
+</script>
+</html>

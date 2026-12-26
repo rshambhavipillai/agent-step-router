@@ -258,13 +258,14 @@ def test_secret_file_names(name: str, secret: bool) -> None:
 def test_tests_do_not_get_secret_variables(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    for name in ("MY_API_KEY", "PGPASSWORD", "DATABASE_URL"):
+    hidden = ("MY_API_KEY", "PGPASSWORD", "DATABASE_URL", "GIT_CONFIG_COUNT")
+    for name in hidden:
         monkeypatch.setenv(name, "hidden")
     monkeypatch.setenv("PLAIN_SETTING", "shown")
     show = f'"{sys.executable}" -c "import os; print(sorted(os.environ))"'
     _, output = run_tests(show, tmp_path, Path(), 30)
     assert "PLAIN_SETTING" in output
-    assert not any(n in output for n in ("MY_API_KEY", "PGPASSWORD", "DATABASE_URL"))
+    assert not any(n in output for n in hidden)
 
 
 def test_tests_run_from_the_users_subfolder_and_slow_ones_stop_early(

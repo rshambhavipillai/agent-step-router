@@ -14,6 +14,7 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from scripts.analyze_live import readme_section
+from scripts.analyze_race import readme_section as race_section
 from scripts.run_confidence import readme_section as confidence_section
 from src.eval.baselines import BASELINES
 from src.eval.data import (
@@ -298,6 +299,8 @@ def _readme_intro() -> list[str]:
     live = pd.read_csv("results/live/live_summary.csv").set_index("model")["exact_call_%"]
     lat = pd.read_csv("results/live/live_switch_latency.csv")
     slower = lat[(lat["model"] == "14B") & (lat["context_tokens"] == 4000)]["times_slower"].iloc[0]
+    race = pd.read_csv("results/race/race_summary.csv").set_index("strategy")
+    small = "Haiku first, then Sonnet"
     first, careful, rule = ("all", "lgbm"), ("all", "lgbm_careful"), ("all", "workload_only")
     return [
         "# agent-step-router",
@@ -310,10 +313,15 @@ def _readme_intro() -> list[str]:
         "",
         "**[Try the live demo](https://agent-step-router.streamlit.app/)** (no login or API key)",
         "",
-        "![Demo: three models answer one request, then the router picks a model](docs/demo.gif)",
+        "![Demo: guess which Claude model solves a task, then watch the replay](docs/demo.gif)",
         "",
         "## What I found",
         "",
+        f"- **Start small, move up when the tests fail.** On five coding tasks, Haiku solved "
+        f"{race.loc['Always Haiku 5.5', 'solved']} and Sonnet all {race.loc[small, 'tasks']}. "
+        f"Trying Haiku first and Sonnet only after a failure also solves all of them, for "
+        f"{1 - race.loc[small, 'cost_usd'] / race.loc['Always Sonnet 5.6', 'cost_usd']:.0%} less "
+        "than always using Sonnet. It is a small sample.",
         f"- **Being careful pays off.** My first router passed {passed[first]:.0f}% of tasks. "
         f"Sending doubtful steps to a stronger model raised that to {passed[careful]:.0f}%, while "
         f"still saving {saved[careful]:.0f}% of the cost.",
@@ -353,6 +361,7 @@ def _write_readme(table_all: pd.DataFrame, table_swe: pd.DataFrame, results_dir:
     lines.append("")
     lines.append("All numbers come from scripts in `scripts/` writing to `results/`.")
     lines.append("")
+    lines.extend(race_section())
     lines.extend(confidence_section())
     lines.append("### All policies, single split")
     lines.append("")
@@ -395,6 +404,7 @@ def _write_readme(table_all: pd.DataFrame, table_swe: pd.DataFrame, results_dir:
     lines.append("python scripts/run_confidence.py      # careful router vs simple rule")
     lines.append("python scripts/run_static.py          # all policies, writes this README")
     lines.append("python scripts/export_playground.py   # decisions for the demo")
+    lines.append("python scripts/analyze_race.py        # three Claude models on coding tasks")
     lines.append("python scripts/generate_chart.py      # main chart")
     lines.append("python scripts/run_live.py --dry-run   # live pipeline (mock tokens)")
     lines.append("```")

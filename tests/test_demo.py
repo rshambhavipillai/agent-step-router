@@ -12,18 +12,24 @@ from demo.app import (
     EXAMPLES,
     MODELS,
     POLICY_NAMES,
+    RACE,
     ROUTES,
+    SECTIONS,
     STAGES,
     format_reference,
     load_live_steps,
     load_policies,
     load_requests,
+    monthly_costs,
+    race_page,
     route,
     verdict,
 )
+from scripts.analyze_race import FALLBACK, summarise
 from scripts.generate_chart import generate_chart
 
 APP_PATH = Path(__file__).resolve().parent.parent / "demo" / "app.py"
+RACE_DIR = APP_PATH.parent.parent / "results" / "race"
 
 
 def _step(model: str, step: int, exact: bool, status: str = "ok") -> dict:
@@ -108,6 +114,45 @@ def test_app_runs_without_errors() -> None:
     assert not app.exception
     app.text_area(key="text_tools").set_value("Fix the bug").run()
     assert not app.exception
+    for section in SECTIONS:
+        app.button_group(key="section").set_value(section).run()
+        assert not app.exception, section
+
+
+def _race_records() -> list[dict]:
+    return json.loads((RACE_DIR / "harder_results.json").read_text(encoding="utf-8"))
+
+
+def test_race_texts_match_the_recorded_attempts() -> None:
+    records = _race_records()
+    assert {r["name"] for r in records} == set(RACE)
+    failed = {(r["alias"], r["name"]) for r in records if not r["passed"]}
+    assert failed == {("haiku", "Trip through several models"), ("haiku", "Honest confidence")}
+
+
+def test_race_page_contains_data_and_cannot_be_broken_by_it() -> None:
+    records = _race_records()
+    records[0]["diff"] = "</script><b>"
+    page = race_page(records)
+    assert "/*DATA*/" not in page and page.count("</script>") == 1
+    assert race_page(_race_records()).count('"passed": true') == 13
+
+
+def test_race_summary_is_up_to_date_and_retries_only_failed_tasks() -> None:
+    saved = pd.read_csv(RACE_DIR / "race_summary.csv")
+    pd.testing.assert_frame_equal(summarise(_race_records()), saved, check_dtype=False)
+    records = [
+        {"name": n, "alias": a, "passed": ok, "cost": c, "seconds": 1.0}
+        for n, haiku_ok in (("easy", True), ("hard", False))
+        for a, ok, c in (("haiku", haiku_ok, 0.1), ("sonnet", True, 1.0), ("opus", True, 5.0))
+    ]
+    row = summarise(records).set_index("strategy").loc[FALLBACK]
+    assert (row["solved"], row["cost_usd"], row["seconds"]) == (2, 1.2, 3.0)
+
+
+def test_monthly_costs_grow_with_the_number_of_tasks() -> None:
+    small, large = monthly_costs(10)["Cost per month"], monthly_costs(100)["Cost per month"]
+    assert large.tolist() == pytest.approx((small * 10).tolist())
 
 
 class TestGenerateChart:
