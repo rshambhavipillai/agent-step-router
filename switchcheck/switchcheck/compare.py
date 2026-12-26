@@ -52,7 +52,10 @@ SECRET_FILE = re.compile(
     r"|[^/]*service[-_]?account[^/]*\.json|[^/]+\.(pem|key|p12|pfx))$",
     re.IGNORECASE,
 )
-SECRET_VARIABLE = re.compile(r"KEY|TOKEN|SECRET|PASS|CREDENTIAL|DATABASE_URL|_DSN$", re.IGNORECASE)
+# Git settings in variables can hold passwords, and Git fails if only some are removed.
+SECRET_VARIABLE = re.compile(
+    r"KEY|TOKEN|SECRET|PASS|CREDENTIAL|DATABASE_URL|_DSN$|^GIT_CONFIG_(COUNT|VALUE)", re.IGNORECASE
+)
 EXAMPLE_TASK = "Fix split_bill so that the shares always add up to the total"
 EXAMPLE_FILES = {
     "bill.py": '''def split_bill(total_cents: int, people: int) -> list[int]:

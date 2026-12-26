@@ -8,10 +8,11 @@ with simple rules, and runs three real models to measure what switching costs.
 
 **[Try the live demo](https://agent-step-router.streamlit.app/)** (no login or API key)
 
-![Demo: three models answer one request, then the router picks a model](docs/demo.gif)
+![Demo: guess which Claude model solves a task, then watch the replay](docs/demo.gif)
 
 ## What I found
 
+- **Start small, move up when the tests fail.** On five coding tasks, Haiku solved 3 and Sonnet all 5. Trying Haiku first and Sonnet only after a failure also solves all of them, for 53% less than always using Sonnet. It is a small sample.
 - **Being careful pays off.** My first router passed 89% of tasks. Sending doubtful steps to a stronger model raised that to 94%, while still saving 63% of the cost.
 - **A simple rule is just as good.** One fixed model per task type passes 93% and saves 66%, because almost all hard steps in this benchmark are coding steps.
 - **Switching models is slow.** The new model must read the whole conversation again: about 15x slower for the next step at 4,000 tokens.
@@ -38,6 +39,23 @@ avoids changes that cost more than they save.
 ## Results
 
 All numbers come from scripts in `scripts/` writing to `results/`.
+
+### Three Claude models on five harder coding tasks
+
+Real improvements to `switchcheck`, one attempt per model and task. The models saw a full
+description, but not the tests.
+
+| Strategy | Tasks solved | Total cost | Cost per solved task | Total time |
+|---|---|---|---|---|
+| Always Opus 5.6 | 5 of 5 | $1.33 | $0.27 | 156 s |
+| Always Sonnet 5.6 | 5 of 5 | $0.63 | $0.13 | 138 s |
+| Always Haiku 5.5 | 3 of 5 | $0.06 | $0.02 | 169 s |
+| Haiku first, then Sonnet | 5 of 5 | $0.30 | $0.06 | 228 s |
+
+The last row is calculated from the same attempts: Sonnet is paid for only where the
+tests failed for Haiku. That needs good tests, and a second try takes extra time.
+Five tasks from one project and one attempt each are a small sample, so this shows the
+idea and does not rank the models. Costs are Claude Code's own estimates.
 
 ### Making the router more careful
 
@@ -164,6 +182,7 @@ pip install -e ./TwinRouterBench && pip install -e .
 python scripts/run_confidence.py      # careful router vs simple rule
 python scripts/run_static.py          # all policies, writes this README
 python scripts/export_playground.py   # decisions for the demo
+python scripts/analyze_race.py        # three Claude models on coding tasks
 python scripts/generate_chart.py      # main chart
 python scripts/run_live.py --dry-run   # live pipeline (mock tokens)
 ```
